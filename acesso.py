@@ -16,9 +16,10 @@ COOKIE = "sessao"
 PUBLICAS = {"/api/auth/entrar", "/api/auth/esqueci", "/api/auth/definir-senha", "/api/auth/link"}
 # (método, padrão do caminho) → papéis que podem. O que não está aqui e é GET vale para todos os logados.
 SO_ADMIN = [("PUT", r"/api/config"), ("PUT", r"/api/unidades/.+"), ("POST", r"/api/importar-.+"),
-            ("*", r"/api/usuarios.*")]
-DP = [("POST", r"/api/simulacoes.*"), ("DELETE", r"/api/simulacoes/.+"), ("*", r"/api/expediente")]
-TODOS_POST = {"/api/escala/gerar", "/api/escala/validar", "/api/exportar-xlsx", "/api/auth/sair"}
+            ("*", r"/api/usuarios.*"), ("*", r"/api/exemplo"), ("PUT", r"/api/aparencia")]
+DP = [("POST", r"/api/simulacoes.*"), ("DELETE", r"/api/simulacoes/.+"), ("*", r"/api/expediente"),
+      ("*", r"/api/pessoas.*"), ("PUT", r"/api/setores"), ("PUT", r"/api/datas"), ("GET", r"/api/config"), ("GET", r"/api/pendencias")]
+TODOS_POST = {"/api/escala/gerar", "/api/escala/validar", "/api/exportar-xlsx", "/api/auth/sair", "/api/erro-tela"}
 
 router = APIRouter()
 

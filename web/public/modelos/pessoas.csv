@@ -1,3 +1,6 @@
 ﻿nome;unidade;setor;turno;matricula;cargo;sexo;admissao;intervalo
-Ana Exemplo;Centro;Atendimento;Seg-dom 09:00-17:20;101;Atendente;F;01/02/2025;60
-Bruno Exemplo;Centro;Administrativo;Seg-qui 08:00-18:00, sex 08:00-17:00;102;Analista;M;15/03/2024;60
+Ana Exemplo (folga variável);Centro;Atendimento;Seg-dom 09:00-17:20;101;Atendente;F;01/02/2025;60
+Bruno Exemplo (dias fixos);Centro;Administrativo;Seg-qui 08:00-18:00, sex 08:00-17:00;102;Analista;M;15/03/2024;60
+Carla Exemplo (meio período);Centro;Atendimento;Seg-sex 08:00-12:00;103;Atendente;F;10/06/2025;0
+Daniel Exemplo (plantão);Centro;Portaria;12x36 19:00-07:00;104;Porteiro;M;02/09/2024;60
+Elisa Exemplo (3 folgas por semana);Centro;Atendimento;4x3 08:00-17:00;105;Atendente;F;05/05/2025;60

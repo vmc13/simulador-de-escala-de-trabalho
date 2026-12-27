@@ -8,8 +8,8 @@ import "./globals.css";
 const rethink = Rethink_Sans({ variable: "--font-rethink", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
+// O título da aba muda com a página: quem escreve é o Shell.
 export const metadata: Metadata = {
-  title: "Quadraturno",
   description: "Escalas de trabalho dentro da lei, para qualquer equipe",
 };
 

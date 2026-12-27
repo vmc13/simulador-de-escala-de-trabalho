@@ -1,4 +1,5 @@
-import { Inbox, Loader2 } from "lucide-react";
+import { CloudAlert, Inbox, Loader2, RotateCw } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 
 export function Kpi({ rotulo, valor, sub }: { rotulo: string; valor: React.ReactNode; sub?: string }) {
@@ -24,6 +25,11 @@ export function Vazio({ texto, icone: Icone = Inbox, acao }: { texto: string; ic
       </CardContent>
     </Card>
   );
+}
+
+/** A página não carregou: o motivo e como sair dali. Erro de uma ação (salvar, enviar) usa toast ou Aviso, sem trocar a tela. */
+export function Falha({ erro, denovo }: { erro: string; denovo: () => void }) {
+  return <div role="alert"><Vazio icone={CloudAlert} texto={erro} acao={<Button variant="outline" onClick={denovo}><RotateCw /> Tentar de novo</Button>} /></div>;
 }
 
 function Pilula({ texto }: { texto: string }) {

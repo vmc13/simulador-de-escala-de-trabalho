@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Copy, Loader2 } from "lucide-react";
 import { Aviso } from "@/components/aviso";
+import { MarcarUnidades } from "@/components/marcar-unidades";
 import { useSelecao } from "@/components/shell";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -48,7 +49,7 @@ export function ReplicarDialog({ salvo, fechar, pronto }: { salvo: CenarioSalvo;
         if (temAlteracoes(u, salvo.ano, salvo.mes)) naPasta.push(u);
         else guardarRascunho(u, salvo.ano, salvo.mes, { cenario: novo, celulas: esc.celulas, aberta: true, intacta: true });
       }
-      toast.success(`Cenário replicado para ${feitas.join(", ")}.`, { duration: 8000,
+      toast.success(`Escala copiada para ${feitas.join(", ")}.`, { duration: 8000,
         description: naPasta.length ? `${naPasta.join(", ")} já tinha alterações na escala, que foram mantidas: abra a réplica pela pasta.` : undefined });
       pronto(feitas);
     } catch (e) {
@@ -65,17 +66,11 @@ export function ReplicarDialog({ salvo, fechar, pronto }: { salvo: CenarioSalvo;
         <DialogHeader><DialogTitle>Replicar “{salvo.nome}”</DialogTitle></DialogHeader>
         {erro && <Aviso tipo="erro">{erro}</Aviso>}
         {!colabs ? !erro && <p className="text-muted-foreground">Carregando…</p> : !itens.length ? (
-          <Aviso>Este cenário não tem nada que sirva para outra unidade. Só vão jornada de 40h, contratações, mínimos e 12x36 de departamentos inteiros. Folgas da grade e remanejamentos são de pessoas de {salvo.unidade}.</Aviso>
+          <Aviso>Esta escala não tem nada que sirva para outra unidade. Só vão jornada de 40h, contratações, mínimos e 12x36 de departamentos inteiros. Folgas da grade e remanejamentos são de pessoas de {salvo.unidade}.</Aviso>
         ) : <>
           <fieldset className="space-y-2" disabled={!!gerando}>
             <legend className="mb-2 font-medium">Para quais unidades?</legend>
-            <div className="grid grid-cols-2 gap-2">
-              {unidades.filter((u) => u.nome !== salvo.unidade).map((u) => (
-                <label key={u.nome} className="flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 hover:bg-muted/50">
-                  <Checkbox checked={destinos.includes(u.nome)} onCheckedChange={(on) => setDestinos(on ? [...destinos, u.nome] : destinos.filter((x) => x !== u.nome))} />{u.nome}
-                </label>
-              ))}
-            </div>
+            <MarcarUnidades nomes={unidades.filter((u) => u.nome !== salvo.unidade).map((u) => u.nome)} valor={destinos} aoMudar={setDestinos} />
           </fieldset>
           <fieldset disabled={!!gerando}>
             <legend className="mb-2 font-medium">O que levar?</legend>

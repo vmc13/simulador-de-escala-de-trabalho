@@ -1,5 +1,5 @@
 import { ArrowRightLeft, TreePalm } from "lucide-react";
-import type { Escala } from "@/lib/api";
+import type { Cobertura, Escala } from "@/lib/api";
 
 // Estados da célula e como aparecem. Só T, F e C são editáveis. `nome`: por extenso, nas telas de celular.
 export const ESTADO: Record<string, { rotulo: React.ReactNode; nome: string; titulo: string; classe: string }> = {
@@ -28,9 +28,12 @@ export function problemasPorCelula(esc: Escala) {
   return m;
 }
 
+/** Quantas pessoas faltam para o mínimo: no dia inteiro ou no pior turno dele. */
+export const faltaMinimo = (c?: Cobertura) => (c ? Math.max(0, ...[c, ...Object.values(c.turnos ?? {})].map((x) => x.minimo - x.escalados)) : 0);
+
 /** Dia em que mais falta gente no setor: primeiro pelo mínimo, depois pela demanda. */
 export function piorDia(esc: Escala, setor: string) {
-  const falta = (c?: { escalados: number; minimo: number; necessario: number }) => (c ? Math.max(0, c.minimo - c.escalados) * 1000 + Math.max(0, c.necessario - c.escalados) : 0);
+  const falta = (c?: Cobertura) => (c ? faltaMinimo(c) * 1000 + Math.max(0, c.necessario - c.escalados) : 0);
   const cob = esc.cobertura[setor] ?? {};
   return esc.dias.filter((d) => d.no_mes).reduce((a, d) => (falta(cob[d.data]) > falta(cob[a.data]) ? d : a)).data;
 }

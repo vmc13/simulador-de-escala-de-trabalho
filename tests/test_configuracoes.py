@@ -1,6 +1,9 @@
 """Padrão geral + ajuste por loja (regras, preferências, produtividade)."""
+import datetime as dt
+
 import pytest
 
+import api
 import cadastro
 import escala
 from test_escala import REGRAS, erros, info, pessoas
@@ -59,3 +62,37 @@ def test_preferencias_mudam_a_escala():
         folgas_no_pico[nivel] = sum(c[d] == "F" for c in r["celulas"].values() for d in pico)
         assert not erros(escala.validar(pessoas(4), dias, dias, r["celulas"], inf, {}, {}, REGRAS))
     assert folgas_no_pico[2] < folgas_no_pico[0]
+
+
+def test_turnos_do_dia_minimos_e_turmas(cliente):
+    criar(cliente, "adm@empresa.com.br", "admin")
+    entrar(cliente, "adm@empresa.com.br")
+    linhas = "nome;unidade;setor;turno;sexo\n" + "\n".join(f"Pessoa {k};Centro;Produção;Seg-dom 06:00-14:00;M" for k in range(6))
+    assert cliente.post("/api/importar-pessoas", files={"arquivo": ("p.csv", linhas.encode())}).status_code == 200
+    por = lambda corpo: cliente.put("/api/config", json=corpo)
+    assert por({"turnos_dia_geral": [{"nome": "Manhã", "inicio": "06:00", "fim": "06:00"}]}).status_code == 400
+    c = por({"turnos_dia_geral": [{"nome": "Manhã", "inicio": "06:00", "fim": "14:00"}, {"nome": "Tarde", "inicio": "14:00", "fim": "22:00"}]}).json()
+    manha, tarde = c["turnos_dia_geral"]
+    c = por({"turnos_dia_geral": [{**manha, "nome": "Dia"}, tarde], "minimos_turno": {manha["id"]: {"geral": {"Produção": [1] * 7}}, tarde["id"]: {"loja": {"Centro": {"Produção": [2] * 7}}}}}).json()
+    assert c["turnos_dia_geral"][0]["id"] == manha["id"] and c["minimos_turno"][tarde["id"]]["loja"]["Centro"] == {"Produção": [2] * 7}
+    ids = [p["id"] for p in cliente.get("/api/colaboradores").json()]
+    r = cliente.put("/api/pessoas", json={"ids": ids, "campos": {"turno": "Seg-dom 06:00-14:00 > 14:00-22:00"}, "dividir": True})
+    assert r.status_code == 200
+    assert len({p["turno"] for p in cliente.get("/api/colaboradores").json()}) == 2
+    e = cliente.post("/api/escala/gerar", json={"unidade": "Centro", "ano": 2027, "mes": 3}).json()
+    dia = e["cobertura"]["Produção"]["2027-03-10"]["turnos"]
+    assert dia[manha["id"]]["minimo"] == 1 and dia[tarde["id"]]["minimo"] == 2 and [t["nome"] for t in e["turnos_dia"]] == ["Dia", "Tarde"]
+    assert not [p for p in e["problemas"] if p["regra"] == "mínimo do turno"]
+    assert e["pessoas"][0]["horarios"]["2027-03-10"] != e["pessoas"][1]["horarios"]["2027-03-10"]
+    # mudar de setor leva os mínimos do turno junto
+    assert cliente.put("/api/setores", json={"de": "Produção", "para": "Fábrica"}).status_code == 200
+    assert cliente.get("/api/config").json()["minimos_turno"][manha["id"]]["geral"] == {"Fábrica": [1] * 7}
+
+
+def test_aviso_do_mes_anterior_diz_o_que_da_para_fazer(cliente):
+    """Mês anterior que já começou: enviar a planilha. O que ainda se monta aqui: aprovar primeiro."""
+    def tipos(daqui_a):
+        m = dt.date.today().year * 12 + dt.date.today().month - 1 + daqui_a
+        return {a["tipo"] for a in api.montar(api.Pedido(unidade="Sul", ano=m // 12, mes=m % 12 + 1))["avisos"]}
+    assert {"mês anterior", "sem turno"} <= tipos(1) and "aprovar mês anterior" not in tipos(1)
+    assert "aprovar mês anterior" in tipos(2) and "mês anterior" not in tipos(2)

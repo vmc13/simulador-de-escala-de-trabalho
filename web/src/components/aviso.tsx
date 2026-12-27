@@ -24,7 +24,7 @@ export function Aviso({ tipo = "aviso", itens, children }: {
   if (lista.length === 1) {
     return (
       <div role={tipo === "erro" ? "alert" : tipo === "info" ? "note" : "status"} className={cn("flex items-start gap-2 rounded-md border px-3 py-2 text-sm", ESTILO[tipo])}>
-        <Icone className="mt-0.5 size-4 shrink-0" /><span>{lista[0]}</span>
+        <Icone className="mt-0.5 size-4 shrink-0" /><div className="min-w-0 flex-1">{lista[0]}</div>
       </div>
     );
   }

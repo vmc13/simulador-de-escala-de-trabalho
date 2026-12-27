@@ -1,10 +1,11 @@
 import type { Cenario, Escala } from "@/lib/api";
 
 /** O que o usuário mudou numa escala ainda não salva no sistema: um por pessoa, unidade e mês. Sem `celulas`, a escala é gerada ao abrir.
- *  `aberta`: veio de Cenários salvos e é mostrada como foi salva, mesmo que o cadastro tenha mudado.
+ *  `aberta`: veio de Escalas salvas e é mostrada como foi salva, mesmo que o cadastro tenha mudado.
  *  `intacta`: igual ao que está salvo, então pode ser trocada sem perguntar.
+ *  `salva`: qual das escalas salvas está intacta na tela; é o que diz se ela é a aprovada.
  *  ponytail: fica neste navegador (localStorage); passar para o servidor se precisar abrir em outro computador. */
-export type Rascunho = { cenario: Cenario; celulas?: Escala["celulas"]; aberta?: boolean; intacta?: boolean; em?: string };
+export type Rascunho = { cenario: Cenario; celulas?: Escala["celulas"]; aberta?: boolean; intacta?: boolean; salva?: number; em?: string };
 
 let dono = "";
 /** Cada login tem os seus rascunhos: num computador dividido, ninguém salva no próprio nome o que outro montou. */
@@ -71,6 +72,7 @@ export function replicar(origem: Cenario, itens: ItemReplicar[], pessoasOrigem: 
     const real = (id: string) => !id.startsWith("nova-");  // o que era das contratações trocadas sai junto
     c.contratacoes = origem.contratacoes.filter((x) => aceita(x.setor));
     c.travados = Object.fromEntries(Object.entries(c.travados).filter(([id]) => real(id)));
+    if (c.antes) c.antes = Object.fromEntries(Object.entries(c.antes).filter(([id]) => real(id)));
     if (c.escala_12x36) c.escala_12x36 = { ...c.escala_12x36, pessoas: c.escala_12x36.pessoas.filter(real) };
   }
   if (itens.includes("escala_12x36") && origem.escala_12x36) {

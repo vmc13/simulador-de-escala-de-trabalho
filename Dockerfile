@@ -5,7 +5,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8 TZ=America/Sao_Paulo \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY *.py calendario.csv ./
+COPY *.py ./
 RUN mkdir -p /app/dados
 EXPOSE 8000
 # 1 worker: o backup diário roda uma vez só e o SQLite não disputa escrita.

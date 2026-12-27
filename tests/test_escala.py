@@ -332,20 +332,20 @@ def test_12x36_alterna_e_equilibra_os_grupos():
         if pid.startswith("Produção"):
             assert all((c[a] == "T") != (c[b] == "T") for a, b in zip(dias, dias[1:]))
     assert all(sum(cel[f"Produção{k}"][d] == "T" for k in range(8)) == 4 for d in dias)
-    assert not erros(v) and not [p for p in v["problemas"] if p["regra"] in ("média 12x36", "dias da folga")]
+    assert not erros(v) and not [p for p in v["problemas"] if p["regra"] in ("média de horas", "dias da folga")]
 
 
 def test_12x36_continua_do_mes_anterior_e_aceita_ferias():
     ferias = {dt.date(2027, 2, d): "X" for d in range(5, 10)}
-    ps = pessoas(1, turno=T1236, ancora_12x36=dt.date(2027, 1, 31), fora=ferias)
+    ps = pessoas(1, turno=T1236, ancora=dt.date(2027, 1, 31), fora=ferias)
     dias, cel, v = rodar(ps, mes=2)
     c = cel["Produção0"]
     assert [c[dt.date(2027, 2, d)] for d in (1, 2, 3, 4)] == ["F", "T", "F", "T"]
     assert c[dt.date(2027, 2, 6)] == "X" and c[dt.date(2027, 2, 10)] == "T"
-    assert not erros(v, "descanso 36h")
+    assert not erros(v, "descanso entre plantões")
     c[dt.date(2027, 2, 3)] = "T"  # edição que quebra o descanso
     v = escala.validar(ps, dias, [d for d in dias if d.month == 2], cel, info(dias), {}, {}, REGRAS)
-    assert len(erros(v, "descanso 36h")) == 2
+    assert len(erros(v, "descanso entre plantões")) == 2
 
 
 def test_12x36_edicao_muda_o_grupo_e_media_acima_do_limite_avisa():
@@ -357,7 +357,7 @@ def test_12x36_edicao_muda_o_grupo_e_media_acima_do_limite_avisa():
     ps = pessoas(1, turno=T1236)
     cel = {"Produção0": {d: "T" if d.day % 2 else "F" for d in dias}}  # 16 plantões
     v = escala.validar(ps, dias, mes, cel, info(dias), {}, {}, dict(REGRAS, jornada_final=True))
-    assert any(p["regra"] == "média 12x36" for p in v["problemas"])
+    assert any(p["regra"] == "média de horas" for p in v["problemas"])
 
 
 def test_sem_expediente_fora_de_feriado_vale_como_folga():
@@ -393,3 +393,132 @@ def test_sem_minimo_nem_movimento_nao_da_folga_a_mais_nem_junta_folgas():
         for k in range(0, len(dias), 7):
             assert sum(cel[p["id"]][d] == "F" for d in dias[k:k + 7]) == 2
     assert all(sum(cel[p["id"]][d] == "F" for p in ps) <= 2 for d in dias)
+
+
+def turno(texto, intervalo=60):
+    e = cadastro.ler_escala(texto, REGRAS)
+    return {"nome": texto, "intervalo_min": intervalo, **e}
+
+
+def test_ler_tipo_de_escala():
+    le = lambda t: cadastro.ler_escala(t, REGRAS)
+    assert (le("12x36 07:00-19:00")["regime"], le("escala 12 x 36 das 7h às 19h")["regime"], le("19:00-07:00 12x36")["ciclico"]) == ("12x36", "12x36", False)
+    assert le("4x3 08:00-18:00")["ciclico"] and le("4x3 08:00-18:00")["regime"] == "4x3"
+    assert le("5x2 08:00-16:20")["regime"] is None and le("5x2 08:00-16:20")["ciclico"]
+    assert le("5x2 Seg-sex 08:00-17:00") == le("Seg-sex 08:00-17:00")
+    for ruim, porque in {"6x1 08:00-16:20": "folgas por semana", "5x1 08:00-16:20": "folgas por semana", "12x36": "sem horário", "12x36 08:00-17:00": "12 horas",
+                         "4x3 Seg-sex 08:00-17:00": "4 dias", "4x2 Seg-sex 08:00-17:00": "dias da semana", "12x30 07:00-19:00": "dias inteiros", "24x72 08:00-18:00": "24 horas"}.items():
+        with pytest.raises(ValueError, match=porque):
+            le(ruim)
+    assert cadastro.ler_escala("6x1 08:00-16:20", {**REGRAS, "folgas_semana": 1})["regime"] == "6x1"
+
+
+@pytest.mark.parametrize("tipo,horario,n,por_dia", [("24x48", "08:00-08:00", 3, 1), ("24x72", "08:00-08:00", 4, 1), ("4x2", "08:00-16:20", 6, 4), ("4x4", "07:00-19:00", 4, 2)])
+def test_ciclos_se_revezam_e_nao_quebram(tipo, horario, n, por_dia):
+    dias, cel, v = rodar(pessoas(n, turno=turno(f"{tipo} {horario}"), sexo="M"))
+    a, volta = escala.ciclo({"turno": {"regime": tipo}})
+    for c in cel.values():
+        assert all(c[x] == c[y] for x, y in zip(dias, dias[volta:]))
+        assert sum(c[d] == "T" for d in dias[:volta]) == a
+    assert all(sum(c[d] == "T" for c in cel.values()) == por_dia for d in dias)
+    assert not erros(v, "repouso semanal") and not erros(v, "descanso entre plantões") and not erros(v, "interjornada")
+    # 24x48 dá 56h por semana: passa do limite. 24x72 com 1h de intervalo dá 42h.
+    assert bool(erros(v, "média de horas")) == (tipo == "24x48")
+    assert any(p["regra"] == "plantão de 24h" for p in v["problemas"]) == tipo.startswith("24")
+
+
+def test_folga_do_ciclo_em_feriado_fechado_continua_folga():
+    dia = dt.date(2027, 1, 25)
+    _, cel, v = rodar(pessoas(8, turno=turno("5x3 08:00-16:20"), sexo="M"), feriado=[dia], fechado=[dia])
+    assert sorted(c[dia] for c in cel.values()) == ["F"] * 3 + ["L"] * 5
+    assert not erros(v, "repouso semanal")
+
+
+def test_4x3_da_tres_folgas_e_convive_com_5x2():
+    _, _, v = rodar(pessoas(4, turno=turno("4x3 08:00-17:00")) + pessoas(4, setor="Caixa"))
+    assert not erros(v)
+    assert all(12 <= r["folgas"] <= 15 for k, r in v["resumo"].items() if k.startswith("Produção"))
+    assert all(r["folgas"] <= 11 for k, r in v["resumo"].items() if k.startswith("Caixa"))
+
+
+def test_ciclo_continua_do_mes_anterior():
+    p = pessoas(1, turno=turno("4x2 08:00-16:20"))[0]
+    ini = dt.date(2027, 1, 29)  # volta que começa em 29/01: trabalha 29 a 01/02, folga 02 e 03
+    antes = {dt.date(2027, 1, d): "T" if (dt.date(2027, 1, d) - ini).days % 6 < 4 else "F" for d in range(1, 32)}
+    antes[dt.date(2027, 1, 26)] = "F" if antes[dt.date(2027, 1, 26)] == "T" else "T"  # uma troca não perde o ciclo
+    p["ancora"] = escala.continuar_ciclo(p, antes)
+    _, cel, _ = rodar([p], mes=2)
+    assert "".join(cel[p["id"]][dt.date(2027, 2, d)] for d in range(1, 10)) == "TFFTTTTFF"
+    cinco_dois = {d: "F" if d.weekday() in (1, 2) else "T" for d in antes}
+    assert escala.continuar_ciclo(pessoas(1, turno=turno("24x72 08:00-08:00"))[0], cinco_dois) is None
+
+
+def test_unidade_que_fecha_um_dia_ainda_escolhe_a_outra_folga():
+    t = cadastro.aplicar_folga_fixa(turno("Seg-dom 08:00-16:20"), [6], 2)
+    dias, cel, v = rodar(pessoas(4, turno=t))
+    assert t["ciclico"] and not erros(v)
+    assert all(c[d] == "F" for c in cel.values() for d in dias if d.weekday() == 6)
+    assert not cadastro.aplicar_folga_fixa(turno("Seg-dom 08:00-16:20"), [5, 6], 2)["ciclico"]
+    # no plantão, o dia fechado sai da conta e o ciclo segue
+    dias, cel, _ = rodar(pessoas(2, turno=cadastro.aplicar_folga_fixa(turno("12x36 07:00-19:00"), [6], 2)))
+    assert all(c[d] == "F" for c in cel.values() for d in dias if d.weekday() == 6)
+
+
+# ------------------------------------------------------------------ turnos do dia e rodízio de horário
+PARTES = [{"id": "m", "nome": "Manhã", "inicio": "06:00", "fim": "14:00"}, {"id": "t", "nome": "Tarde", "inicio": "14:00", "fim": "22:00"},
+          {"id": "n", "nome": "Noite", "inicio": "22:00", "fim": "06:00"}]
+GIRO = "Seg-dom 06:00-14:00 > 14:00-22:00 > 22:00-06:00"
+
+
+def test_ler_rodizio_de_horario():
+    e = turno(GIRO + " a cada 2 semanas")
+    assert e["rodizio"] == {"horarios": [["06:00", "14:00"], ["14:00", "22:00"], ["22:00", "06:00"]], "semanas": 2} and e["ciclico"]
+    assert turno("Seg-sex 08:00-17:00")["rodizio"] is None
+    seg = dt.date(2027, 1, 4)
+    hs = [cadastro.horario(e, seg + dt.timedelta(weeks=k))[0] for k in range(7)]
+    assert len(set(hs)) == 3 and hs[0] == hs[6] and all(cadastro.horario(e, seg + dt.timedelta(days=k)) == cadastro.horario(e, seg) for k in range(7))
+    assert cadastro.turmas(GIRO)[1] == "Seg-dom 14:00-22:00 > 22:00-06:00 > 06:00-14:00"
+    for ruim, porque in {"12x36 07:00-19:00 > 19:00-07:00": "não se reveza", "Seg-qui 08:00-18:00, sex 08:00-17:00 > 14:00-22:00": "mesmo horário",
+                         "Seg-dom 06:00-14:00 > tarde": "não reconhecido", "Seg-dom 06:00-14:00 > 14:00-22:00 a cada 99 semanas": "1 a 12"}.items():
+        with pytest.raises(ValueError, match=porque):
+            turno(ruim)
+
+
+def test_quem_cobre_cada_parte_do_dia():
+    seg = dt.date(2027, 1, 4)
+    madrugada = {"id": "x", "nome": "Madrugada", "inicio": "00:00", "fim": "06:00"}
+    cobre = lambda texto, parte: escala.cobre(turno(texto), seg, parte)
+    assert [cobre("Seg-dom 06:00-14:00", p) for p in PARTES] == [[0], [], []]
+    assert [cobre("Seg-dom 09:00-17:20", p) for p in PARTES] == [[0], [], []]   # 3h20 da tarde é menos da metade
+    assert [cobre("Seg-dom 07:00-19:00", p) for p in PARTES] == [[0], [0], []]
+    assert cobre("Seg-dom 22:00-06:00", PARTES[2]) == [0] and cobre("Seg-dom 22:00-06:00", madrugada) == [1]
+    assert cobre("Seg-dom 00:00-08:00", PARTES[2]) == [-1]
+    assert cobre("Ter 06:00-14:00", PARTES[0]) == []
+
+
+def test_minimo_por_turno_e_rodizio_com_descanso():
+    partes = [{**p, "minimo": {"Produção": 1}} for p in PARTES]
+    ps = [dict(p, turno=turno(cadastro.turmas(GIRO)[k % 3])) for k, p in enumerate(pessoas(9, sexo="M"))]
+    for mes in (1, 2):
+        dias = escala.horizonte(2027, mes)
+        inf = info(dias)
+        r = escala.gerar(ps, dias, inf, {}, {}, REGRAS, partes=partes, segundos=30)
+        md = [d for d in dias if d.month == mes]
+        v = escala.validar(ps, dias, md, r["celulas"], inf, {}, {}, REGRAS, partes=partes)
+        assert not erros(v), erros(v)[:3]
+        assert all(x["escalados"] >= 1 for dia in v["cobertura"]["Produção"].values() for x in dia["turnos"].values())
+    # sem gente à noite, o déficit aparece, mesmo com o total do dia certo
+    ps = pessoas(6, turno=turno("Seg-dom 06:00-14:00"))
+    r = escala.gerar(ps, dias, inf, {}, {"Produção": 2}, REGRAS, partes=partes, segundos=30)
+    v = escala.validar(ps, dias, md, r["celulas"], inf, {}, {"Produção": 2}, REGRAS, partes=partes)
+    assert not erros(v, "cobertura mínima") and len(erros(v, "mínimo do turno")) == 2 * len(md) - 0
+    assert escala.deficit(v)["Produção"]["dias_abaixo_do_minimo"] == len(md)
+
+
+def test_troca_de_horario_sem_descanso_e_apontada():
+    p = pessoas(1, turno=turno("Seg-dom 14:00-22:00 > 06:00-14:00"))[0]
+    dias = escala.horizonte(2027, 1)
+    cel = {p["id"]: {d: "T" for d in dias}}
+    v = escala.validar([p], dias, [d for d in dias if d.month == 1], cel, info(dias), {}, {}, REGRAS)
+    trocas = erros(v, "interjornada")
+    assert trocas and all(dt.date.fromisoformat(x["data"]).weekday() == 0 for x in trocas) and "8h de descanso" in trocas[0]["mensagem"]

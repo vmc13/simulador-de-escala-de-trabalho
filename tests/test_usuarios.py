@@ -129,7 +129,7 @@ def test_ativar_e_desativar_unidade(cliente):
 def test_expediente_por_unidade(cliente, monkeypatch):
     cal = api.previsao.calendario()
     cal.loc[cal.data == "2027-03-26", "loja_fecha"] = 1  # Sexta-feira Santa sem expediente no calendário
-    monkeypatch.setattr(api, "base", lambda: (None, cal))
+    monkeypatch.setattr(api, "base", lambda unidade=None: (None, cal))
     criar(cliente, "dp@empresa.com.br", "dp")
     entrar(cliente, "dp@empresa.com.br")
     por = lambda uni, d: d in api.fechamentos({"nome": uni, "tipo": "loja"}, [d])
@@ -224,3 +224,17 @@ def test_email_do_convite(cliente, monkeypatch):
     r = cliente.post("/api/usuarios", json={**corpo, "email": "outra@empresa.com.br"})
     assert r.status_code == 200 and r.json() == {"enviado": False, "link": None}
     assert usuarios.por_email("outra@empresa.com.br")
+
+
+def test_gestor_nao_ve_ausencias_nem_regras_de_outra_unidade(cliente):
+    criar(cliente, "adm@empresa.com.br", "admin")
+    criar(cliente, "g@empresa.com.br", "gestora", ["Sul"])
+    hoje = dt.date.today().isoformat()
+    for quem in ("1", "2"):  # 1 = Ana, Sul; 2 = Bia, Norte
+        cadastro.adicionar_indisponibilidade(quem, hoje, hoje, "Atestado")
+    ausentes = lambda: [x["unidade"] for x in cliente.get("/api/indisponibilidades").json()["itens"]]
+    entrar(cliente, "adm@empresa.com.br")
+    assert sorted(ausentes()) == ["Norte", "Sul"]
+    entrar(cliente, "g@empresa.com.br")
+    assert ausentes() == ["Sul"]
+    assert cliente.get("/api/config").status_code == cliente.get("/api/pendencias").status_code == 403

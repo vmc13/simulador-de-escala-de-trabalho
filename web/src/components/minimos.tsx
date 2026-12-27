@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { Plus } from "lucide-react";
 import { cn } from "cn";
 import { InfoTip } from "@/components/info-tip";
+import { NomesUnidades } from "@/components/marcar-unidades";
+import { SeletorUnidade } from "@/components/seletor-unidade";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -19,7 +21,9 @@ type Alvo = { tipo: "geral" } | { tipo: "nova" } | { tipo: "unidade"; nome: stri
 
 /** Mínimo de pessoas por setor e dia da semana: um quadro com o padrão das unidades e, embaixo, um por unidade com configuração própria.
  *  Unidades do tipo "outro" têm setores próprios (as equipes) e não usam o padrão das unidades. */
-export function Minimos({ geral, porUnidade, unidades, salvar }: {
+export function Minimos({ geral, porUnidade, unidades, salvar, turno }: {
+  /** Nome do turno do dia; vazio = o dia inteiro. */
+  turno?: string;
   geral: PorSetor; porUnidade: Record<string, Record<string, (number | null)[]>>; unidades: Unidade[]; salvar: (c: Parcial) => Promise<boolean>;
 }) {
   const [alvo, setAlvo] = useState<Alvo | null>(null);
@@ -52,7 +56,7 @@ export function Minimos({ geral, porUnidade, unidades, salvar }: {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="flex items-center gap-1 text-sm font-medium">Mínimo de pessoas por setor e dia
+        <h2 className="flex items-center gap-1 text-sm font-medium">{turno ? `Mínimo no turno ${turno}` : "Mínimo de pessoas por setor e dia"}
           <InfoTip>O setor nunca fica abaixo disso: o motor só deixa de cumprir se faltar gente ou se a lei impedir, e aí a escala mostra o déficit.</InfoTip>
         </h2>
         <Button size="sm" disabled={!livres.length} title={livres.length ? undefined : "Todas as unidades já têm configuração própria"}
@@ -60,11 +64,11 @@ export function Minimos({ geral, porUnidade, unidades, salvar }: {
       </div>
 
       <Quadro titulo={todas ? "Todas as unidades" : "Demais unidades (padrão)"} valores={quadroGeral} editar={() => setAlvo({ tipo: "geral" })}
-        rodape={seguem.length ? <><span className="text-xs text-muted-foreground">Usam este quadro:</span>{seguem.map((u) => <Badge key={u.nome} variant="outline">{u.nome}</Badge>)}</>
+        rodape={seguem.length ? <><span className="text-xs text-muted-foreground">Usam este quadro:</span><NomesUnidades nomes={seguem.map((u) => u.nome)} /></>
           : <span className="text-xs text-muted-foreground">Nenhuma unidade usa este quadro agora: todas têm configuração própria.</span>} />
 
       {proprias.length > 0 && <>
-        <h3 className="pt-2 text-sm font-medium">Configurações por unidade</h3>
+        <h3 className="pt-2 text-sm font-medium">Mínimos por unidade</h3>
         <div className="grid gap-3 lg:grid-cols-2">
           {proprias.map((u) => (
             <Quadro key={u.nome} titulo={u.nome} inativa={u.ativa === 0} valores={quadroDe(u)} padrao={u.tipo === "loja" ? quadroGeral : undefined}
@@ -154,12 +158,7 @@ function Editor({ alvo, livres, inicial, salvar, remover, usaPadrao, fechar }: {
           {alvo.tipo === "nova" && (
             <fieldset>
               <legend className="mb-1.5 text-sm font-medium">Para qual unidade?</legend>
-              <div className="flex flex-wrap gap-1.5">
-                {livres.map((u) => (
-                  <button key={u.nome} type="button" aria-pressed={u.nome === nome} onClick={() => setNome(u.nome)}
-                    className={cn("rounded-full border px-3 py-1 text-sm", u.nome === nome ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted")}>{u.nome}</button>
-                ))}
-              </div>
+              <SeletorUnidade className="h-9 w-full" unidades={livres} valor={nome} aoMudar={setNome} />
             </fieldset>
           )}
           {pronto && (setores.length ? (

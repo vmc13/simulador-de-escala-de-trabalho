@@ -4,7 +4,6 @@ tests
 .env
 *.db
 *.csv
-!calendario.csv
 *.log
 __pycache__
 .pytest_cache

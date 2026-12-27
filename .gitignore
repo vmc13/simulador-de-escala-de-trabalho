@@ -12,3 +12,5 @@ web/.next/
 *.csv
 !calendario.csv
 !web/public/modelos/*.csv
+*.log
+*.log.*

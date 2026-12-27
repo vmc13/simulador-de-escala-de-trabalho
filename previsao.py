@@ -1,21 +1,59 @@
 """Movimento por unidade e dia, e a previsão dos dias seguintes.
 
-O movimento vem da planilha importada em Configurações → Dados (tabela `movimento`). A coluna `pedidos` é a quantidade
+O movimento vem da planilha importada em Importar planilhas (tabela `movimento`). A coluna `pedidos` é a quantidade
 do dia, seja o que for que a empresa conte: pedidos, atendimentos, clientes, consultas...
 """
-import os
+import datetime as dt
 
 import numpy as np
 import pandas as pd
 
-PASTA = os.path.dirname(os.path.abspath(__file__))
+ANOS = range(2020, 2041)
 FERIADOS = ("feriado_nacional", "feriado_estadual", "feriado_municipal", "ponto_facultativo")
 EFEITO_VIZINHO_MIN = 0.15  # véspera/dia seguinte só entram quando mexeram 15% ou mais
 
 
-def calendario(caminho=None):
-    """Uma linha por data. Se houver duas entradas no mesmo dia, junta os nomes e fica o tipo mais forte."""
-    c = pd.read_csv(caminho or os.path.join(PASTA, "calendario.csv"), parse_dates=["data"])
+def nacionais(ano):
+    """Feriados nacionais, pontos facultativos e datas comerciais do ano: [(data, nome, tipo)]. Vale para qualquer ano."""
+    a, b, c = ano % 19, ano // 100, ano % 100  # Páscoa pelo algoritmo de Meeus
+    h = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
+    l = (32 + 2 * (b % 4) + 2 * (c // 4) - h - c % 4) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    n = h + l - 7 * m + 114
+    pascoa = dt.date(ano, n // 31, n % 31 + 1)
+    movel = lambda k: pascoa + dt.timedelta(days=k)
+
+    def enesimo(mes, dsem, k):  # k-ésimo dia da semana do mês (0 = segunda)
+        d1 = dt.date(ano, mes, 1)
+        return d1 + dt.timedelta(days=(dsem - d1.weekday()) % 7 + 7 * (k - 1))
+    fixo = lambda mes, dia: dt.date(ano, mes, dia)
+    fer, fac, com = "feriado_nacional", "ponto_facultativo", "comercial"
+    return [(fixo(1, 1), "Confraternização Universal", fer), (movel(-48), "Segunda de Carnaval", fac), (movel(-47), "Carnaval", fac),
+            (movel(-46), "Quarta-feira de Cinzas", fac), (movel(-2), "Sexta-feira Santa", fer), (pascoa, "Páscoa", com),
+            (fixo(4, 21), "Tiradentes", fer), (fixo(5, 1), "Dia do Trabalho", fer), (enesimo(5, 6, 2), "Dia das Mães", com),
+            (movel(60), "Corpus Christi", fac), (fixo(6, 12), "Dia dos Namorados", com), (enesimo(8, 6, 2), "Dia dos Pais", com),
+            (fixo(9, 7), "Independência", fer), (fixo(10, 12), "N. Sra. Aparecida / Dia das Crianças", fer), (fixo(11, 2), "Finados", fer),
+            (fixo(11, 15), "Proclamação da República", fer), (fixo(11, 20), "Consciência Negra", fer),
+            (enesimo(11, 3, 4) + dt.timedelta(days=1), "Black Friday", com), (fixo(12, 24), "Véspera de Natal", fac),
+            (fixo(12, 25), "Natal", fer), (fixo(12, 31), "Réveillon", fac)]
+
+
+def _no_ano(data, ano):
+    try:
+        return data.replace(year=ano)
+    except ValueError:  # 29 de fevereiro
+        return None
+
+
+def calendario(datas=()):
+    """Uma linha por data: as nacionais e as cadastradas pela empresa (cadastro.datas). Duas no mesmo dia: junta os nomes e
+    fica o tipo mais forte. loja_fecha: 0 = abre, 1 = fecham as unidades planejadas pelo movimento, 2 = fecham todas."""
+    linhas = [(*x, 0) for ano in ANOS for x in nacionais(ano)]
+    for x in datas:
+        dia = dt.date.fromisoformat(x["data"])
+        dias = [d for a in ANOS if (d := _no_ano(dia, a))] if x["repete"] else [dia]
+        linhas += [(d, x["nome"], x["tipo"], 2 if x["fecha"] else 0) for d in dias]
+    c = pd.DataFrame(linhas, columns=["data", "nome", "tipo", "loja_fecha"]).assign(data=lambda t: pd.to_datetime(t.data))
     ordem = {t: i for i, t in enumerate(FERIADOS + ("comercial", "evento_atipico"))}
     c = c.assign(o=c.tipo.map(ordem)).sort_values(["data", "o"])
     return c.groupby("data").agg(nome=("nome", " / ".join), tipo=("tipo", "first"),
@@ -34,7 +72,7 @@ def diario(linhas, cal):
     faixa = base.groupby("loja").data.agg(["min", "max"])
     grade = pd.MultiIndex.from_tuples([(d, l) for l, f in faixa.iterrows() for d in pd.date_range(f["min"], f["max"])], names=["data", "loja"])
     base = base.set_index(["data", "loja"]).reindex(grade).reset_index()
-    base.loc[base.data.isin(cal.loc[cal.loja_fecha == 1, "data"]) & base.pedidos.isna(), ["pedidos", "faturamento"]] = 0
+    base.loc[base.data.isin(cal.loc[cal.loja_fecha > 0, "data"]) & base.pedidos.isna(), ["pedidos", "faturamento"]] = 0
     return base
 
 
@@ -74,7 +112,7 @@ def prever(dia, cal, ano):
     hb["r"] = hb.pedidos / hb.base
     esp = hb[hb.nome.notna() & (hb.tipo != "evento_atipico") & hb.r.notna()].sort_values("data")
     ef_nome = esp.groupby(["loja", "nome"]).r.last().rename("ef_nome")
-    ef_tipo = esp[esp.loja_fecha != 1].groupby(["loja", "tipo"]).r.median().rename("ef_tipo")
+    ef_tipo = esp[esp.loja_fecha == 0].groupby(["loja", "tipo"]).r.median().rename("ef_tipo")
     viz = hb[hb.vizinho.notna() & hb.r.notna()].sort_values("data").groupby(["loja", "vizinho"]).r.last()
     ef_viz = viz[(viz - 1).abs() >= EFEITO_VIZINHO_MIN].rename("ef_viz")
 
@@ -86,9 +124,9 @@ def prever(dia, cal, ano):
     f = f.join(ef_nome, on=["loja", "nome"]).join(ef_tipo, on=["loja", "tipo"]).join(ef_viz, on=["loja", "vizinho"])
     atipico = f.tipo == "evento_atipico"
     f["efeito"] = np.where(atipico, 1.0, f.ef_nome.fillna(f.ef_tipo).fillna(f.ef_viz).fillna(1.0))
-    f.loc[f.loja_fecha == 1, "efeito"] = 0.0
+    f.loc[f.loja_fecha > 0, "efeito"] = 0.0
     f["obs"] = np.select(
-        [f.loja_fecha == 1, atipico, f.nome.notna() & f.ef_nome.isna() & f.ef_tipo.notna(),
+        [f.loja_fecha > 0, atipico, f.nome.notna() & f.ef_nome.isna() & f.ef_tipo.notna(),
          f.nome.notna() & f.ef_nome.isna() & f.ef_tipo.isna(), f.ef_viz.notna() & f.nome.isna()],
         ["sem expediente", "evento atípico: previsto como dia comum", "sem histórico da data: efeito médio do tipo",
          "sem histórico da data: previsto como dia comum", f.vizinho.astype(str)], "")

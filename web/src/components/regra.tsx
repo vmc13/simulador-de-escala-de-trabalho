@@ -26,14 +26,14 @@ export type Regra = {
 };
 export type Grupo = { titulo: string; descricao: string; regras: Regra[] };
 
-export const GRUPOS_REGRAS: Grupo[] = [
+const GRUPOS_REGRAS: Grupo[] = [
   { titulo: "Folgas da semana", descricao: "Quantas folgas cada pessoa tem por semana, em que dias elas podem cair e quantos dias dá para trabalhar ou folgar sem parar.", regras: [
     { chave: "folgas_semana", nome: "Folgas por semana", antes: "Pelo menos", unidade: ["folga por semana, em", "folgas por semana, em"], limite: "min", max: 6,
       ajuda: "Clique nos dias para escolher onde as folgas podem cair. Exemplo: marcando só segunda a quinta, ninguém tem a folga da semana na sexta ou no sábado. A semana vai de segunda a domingo.", lei: "EC 141/2026, art. 7º XV; Portaria MTE 2.041/2026, art. 4º" },
     { chave: "max_dias_seguidos", nome: "Dias seguidos de trabalho", antes: "No máximo", unidade: ["dia seguido de trabalho", "dias seguidos de trabalho"], min: 1, max: 14, limite: "max",
       ajuda: "Depois desse número de dias, a pessoa precisa de uma folga. Conta também os dias do fim do mês anterior.", lei: "Portaria MTE 2.041/2026, art. 4º §3º; OJ 410 SDI-1 TST" },
     { chave: "max_folgas_seguidas", nome: "Folgas seguidas", antes: "No máximo", unidade: ["dia seguido de folga", "dias seguidos de folga"], min: 1, max: 14,
-      ajuda: "Evita que alguém fique 3 dias ou mais direto em casa. Com 1, as folgas nunca ficam juntas. Conta os dias sem expediente. Não vale para 12x36 nem para turnos de dias fixos." },
+      ajuda: "Evita que alguém fique 3 dias ou mais direto em casa. Com 1, as folgas nunca ficam juntas. Conta os dias sem expediente. Não vale para plantão, rodízio nem dias fixos." },
   ] },
   { titulo: "Folga no domingo", descricao: "De quantas em quantas semanas cada pessoa precisa folgar em um domingo. Quanto menor o número, mais domingos de folga.", regras: [
     { chave: "domingo_a_cada", nome: "Domingo dos homens", quem: "Homens", antes: "1 domingo de folga a cada", unidade: ["semana (todo domingo)", "semanas"], min: 1, max: 8, limite: "max",
@@ -61,6 +61,16 @@ export const GRUPOS_REGRAS: Grupo[] = [
   ] },
 ];
 
+/** Página Folgas e domingos. */
+export const GRUPOS_FOLGAS = GRUPOS_REGRAS.slice(0, 2);
+/** Página Horas e intervalos. */
+export const GRUPOS_HORAS: Grupo[] = [
+  { titulo: "Jornada da escala", descricao: "Quantas horas por semana as escalas usam. Dá para mudar em um mês só, nos Ajustes do mês.", regras: [
+    { chave: "jornada_40", nome: "Jornada da escala", antes: "Montar as escalas em", opcoes: [["false", "42h por semana"], ["true", "40h por semana"]], ajuda: "40h já usa os limites que passam a valer em 16/12/2027. Escolhido aqui, vale para todos os meses." },
+  ] },
+  ...GRUPOS_REGRAS.slice(2),
+];
+
 const SIM_NAO: Regra["opcoes"] = [["true", "Sim"], ["false", "Não"]];
 const EVITAR: Regra["opcoes"] = [["0", "Não evitar"], ["1", "Evitar"], ["2", "Evitar muito"]];
 export const GRUPOS_PREFERENCIAS: Grupo[] = [
@@ -68,7 +78,7 @@ export const GRUPOS_PREFERENCIAS: Grupo[] = [
     { chave: "margem_demanda", nome: "Margem sobre o movimento", antes: "Planejar com", unidade: ["% a mais que a previsão", "% a mais que a previsão"], min: -50, max: 100,
       ajuda: "Exemplo: com 10, um dia previsto para 200 atendimentos é planejado como se fossem 220. Use um número negativo para planejar com menos gente." },
   ] },
-  { titulo: "Dias em que é melhor não dar folga", descricao: "Quanto o sistema foge de dar folga nestes dias. As regras da aba Regras vêm sempre antes.", regras: [
+  { titulo: "Dias em que é melhor não dar folga", descricao: "Quanto o sistema foge de dar folga nestes dias. A lei e o mínimo de pessoas vêm sempre antes.", regras: [
     { chave: "evitar_pico", nome: "Folga em dia de pico", antes: "Dias de pico", opcoes: EVITAR, ajuda: "Pico são os 20% de dias com mais movimento previsto no mês." },
     { chave: "evitar_fds", nome: "Folga no fim de semana", antes: "Sábados e domingos", opcoes: EVITAR, ajuda: "A folga de domingo obrigatória continua sendo dada." },
     { chave: "evitar_feriado", nome: "Folga em feriado", antes: "Feriados", opcoes: EVITAR, ajuda: "Vale para feriados nacionais, estaduais e municipais em que a unidade abre." },
@@ -78,10 +88,9 @@ export const GRUPOS_PREFERENCIAS: Grupo[] = [
     { chave: "pedido_folga", nome: "Pedidos de folga", antes: "Atender os pedidos de folga", opcoes: [["0", "Se sobrar gente"], ["1", "Normal"], ["2", "Quase sempre"]],
       ajuda: "“Normal” atende se o setor não ficar com gente de menos para o movimento previsto. “Quase sempre” atende mesmo assim, menos abaixo do mínimo de pessoas ou contra a lei." },
   ] },
-  { titulo: "Jornada e 12x36", descricao: "O que já vem marcado ao abrir a escala. Ainda dá para mudar um mês específico no Cenário.", regras: [
-    { chave: "jornada_40", nome: "Jornada da escala", antes: "Montar as escalas em", opcoes: [["false", "42h por semana"], ["true", "40h por semana"]], ajuda: "40h já usa os limites que passam a valer em 16/12/2027. Escolhido aqui, vale para todos os meses." },
-    { chave: "entrada_12x36", nome: "Entrada do 12x36", antes: "Entrada de quem faz 12x36", hora: true, ajuda: "A saída é sempre 12 horas depois. É só o horário sugerido: quem faz 12x36 se escolhe no Cenário da escala." },
-    { chave: "intervalo_12x36", nome: "Intervalo do 12x36", antes: "Intervalo de quem faz 12x36", unidade: ["minuto", "minutos"], max: 180, ajuda: "É só o valor sugerido no Cenário da escala." },
+  { titulo: "12x36", descricao: "O horário que já vem preenchido quando você marca alguém como 12x36 na escala.", regras: [
+    { chave: "entrada_12x36", nome: "Entrada do 12x36", antes: "Entrada de quem faz 12x36", hora: true, ajuda: "A saída é sempre 12 horas depois. É só o horário sugerido: quem faz 12x36 se escolhe em Escala do mês, nos Ajustes do mês." },
+    { chave: "intervalo_12x36", nome: "Intervalo do 12x36", antes: "Intervalo de quem faz 12x36", unidade: ["minuto", "minutos"], max: 180, ajuda: "É só o valor sugerido nos Ajustes do mês." },
   ] },
 ];
 

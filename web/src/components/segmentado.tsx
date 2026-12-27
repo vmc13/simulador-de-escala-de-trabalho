@@ -14,14 +14,15 @@ export function Segmentado<T extends string>({ valor, opcoes, aoMudar, desabilit
   return (
     <ToggleGroup
       aria-label={rotulo}
-      value={[valor]}
-      onValueChange={(v) => { if (v[0] && v[0] !== valor) aoMudar(v[0] as T); }}
+      // o prefixo deixa uma opção ter valor vazio ("todas", "padrão"): o Toggle ignora value=""
+      value={[`=${valor}`]}
+      onValueChange={(v) => { if (v[0] && v[0] !== `=${valor}`) aoMudar(v[0].slice(1) as T); }}
       disabled={desabilitado}
       className={cn("inline-flex shrink-0 items-center rounded-md bg-muted p-0.5", className)}
     >
       {opcoes.map((o) => {
         const botao = (
-          <Toggle key={o.valor} value={o.valor} disabled={o.desabilitado}
+          <Toggle key={o.valor} value={`=${o.valor}`} disabled={o.desabilitado}
             className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-[5px] px-2.5 text-[0.8rem] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 data-[pressed]:bg-background data-[pressed]:text-foreground data-[pressed]:shadow-sm">
             {o.rotulo}
           </Toggle>

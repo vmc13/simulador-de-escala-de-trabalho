@@ -11,9 +11,11 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Aviso } from "@/components/aviso";
-import { Carregando, Vazio } from "@/components/blocos";
+import { Carregando, Falha, Vazio } from "@/components/blocos";
 import { Cabecalho } from "@/components/cabecalho";
+import { MarcarUnidades } from "@/components/marcar-unidades";
 import { Segmentado } from "@/components/segmentado";
+import { resumoNomes } from "@/lib/unidades";
 import { iniciais, useSelecao } from "@/components/shell";
 import { api, quandoFoi, type Usuario } from "@/lib/api";
 
@@ -22,7 +24,7 @@ type Envio = { enviado: boolean; link: string | null };
 type Papel = Usuario["papel"];
 
 const PAPEL: Record<Papel, { pode: string; avatar: string }> = {
-  admin: { pode: "Faz tudo, inclusive Configurações e Usuários.", avatar: "bg-marca-escura text-white" },
+  admin: { pode: "Faz tudo, inclusive regras, planilhas e usuários.", avatar: "bg-marca-escura text-white" },
   dp: { pode: "Monta, salva e aprova escalas de todas as unidades. Lança férias e pedidos de folga.", avatar: "bg-tinta text-white" },
   gestora: { pode: "Só consulta as unidades escolhidas e lança os pedidos de folga da equipe.", avatar: "bg-accent text-marca-escura" },
 };
@@ -68,7 +70,7 @@ export default function Usuarios() {
 
   if (eu && eu.papel !== "admin") return <Aviso tipo="erro">Só administradores gerenciam usuários.</Aviso>;
   if (!lista) return erro
-    ? <Vazio texto={`Não consegui abrir os usuários. ${erro}`} acao={<Button variant="outline" onClick={ler}>Tentar de novo</Button>} />
+    ? <Falha erro={erro} denovo={ler} />
     : <Carregando />;
 
   const conta = (s: Situacao) => lista.usuarios.filter((u) => situacaoDe(u) === s).length;
@@ -109,7 +111,7 @@ export default function Usuarios() {
                 </div>
                 <div className="col-start-2 min-w-0 text-sm md:col-start-auto">
                   <div>{u.papel_nome}</div>
-                  <div className="text-muted-foreground">{u.papel === "gestora" ? u.unidades.join(", ") : "Todas as unidades"}</div>
+                  <div className="text-muted-foreground" title={u.unidades.join(", ") || undefined}>{u.papel === "gestora" ? resumoNomes(u.unidades) : "Todas as unidades"}</div>
                 </div>
                 <div className="col-start-2 text-sm md:col-start-auto"><Status u={u} /></div>
                 <div className="col-start-3 row-start-1 md:col-start-auto md:row-start-auto">
@@ -222,13 +224,7 @@ function FormUsuario({ u, papeis, unidades, porEmail, fechar, salvo }: {
           {papel === "gestora" && (
             <fieldset>
               <legend className="mb-1.5 text-sm font-medium">Quais unidades essa pessoa vê?</legend>
-              <div className="flex flex-wrap gap-1.5">
-                {unidades.map((n) => {
-                  const on = uns.includes(n);
-                  return <button key={n} type="button" aria-pressed={on} onClick={() => { setUns(on ? uns.filter((x) => x !== n) : [...uns, n]); setErro(""); }}
-                    className={cn("rounded-full border px-3 py-1 text-sm", on ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted")}>{n}</button>;
-                })}
-              </div>
+              <MarcarUnidades nomes={unidades} valor={uns} aoMudar={(v) => { setUns(v); setErro(""); }} />
             </fieldset>
           )}
           {erro && <Aviso tipo="erro">{erro}</Aviso>}

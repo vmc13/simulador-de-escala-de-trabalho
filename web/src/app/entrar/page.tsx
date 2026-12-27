@@ -25,7 +25,7 @@ function Entrar() {
       if (modo === "entrar") {
         await api("/auth/entrar", { corpo: { email, senha } });
         // Só volta para caminhos internos (nunca para outro site).
-        location.href = volta?.startsWith("/") && !volta.startsWith("//") ? volta : "/escala";
+        location.href = volta?.startsWith("/") && !volta.startsWith("//") ? volta : "/";
         return;
       }
       await api("/auth/esqueci", { corpo: { email } });

@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { InfoTip } from "@/components/info-tip";
 import type { Escala12x36, Pessoa, Regras } from "@/lib/api";
 
-/** Ponto de partida do Cenário: o horário vem de Configurações → Preferências (da unidade, se ela tiver o próprio). */
+/** Ponto de partida dos Ajustes do mês: o horário vem de Preferências (da unidade, se ela tiver o próprio). */
 export const padrao12x36 = (r?: Regras): Escala12x36 => ({ pessoas: [], entrada: r?.entrada_12x36 ?? "11:30", intervalo_min: r?.intervalo_12x36 ?? 60 });
 
 const saida = (entrada: string) => `${String((Number(entrada.slice(0, 2)) + 12) % 24).padStart(2, "0")}${entrada.slice(2)}`;
@@ -22,9 +22,9 @@ export function Seletor12x36({ valor, pessoas, unidade, setores, aoMudar }: {
     aoMudar({ ...valor, pessoas: on ? [...new Set([...valor.pessoas, ...ids])] : valor.pessoas.filter((id) => !ids.includes(id)) });
   return (
     <div className="space-y-3">
-      <p className="flex items-center gap-1 text-xs text-muted-foreground">12 horas de trabalho, 36 de descanso: dia sim, dia não
+      <p className="flex items-center gap-1 text-xs text-muted-foreground">12x36 só neste mês. Para deixar fixo, use a página Tipos de escala.
         <InfoTip popover rotulo="Como funciona">
-          <p>O sistema divide as pessoas em dois grupos que se revezam e equilibra os grupos dentro de cada departamento. Quem não for marcado continua no 5x2.</p>
+          <p>O sistema divide as pessoas em dois grupos que se revezam e equilibra os grupos dentro de cada departamento. Quem não for marcado continua como está em Pessoas e turnos.</p>
           <p>As 2 folgas por semana, o limite de horas por semana e os dias sem folga não se aplicam. São conferidos o descanso de 36h, o domingo e a média de horas do mês.</p>
           <p>Precisa de acordo escrito ou convenção coletiva (CLT art. 59-A). Validar com o jurídico.</p>
         </InfoTip>

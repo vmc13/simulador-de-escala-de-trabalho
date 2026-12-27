@@ -1,16 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip as Dica, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { Cabecalho } from "@/components/cabecalho";
+import { Topo } from "@/components/topo";
 import { InfoTip } from "@/components/info-tip";
 import { useSelecao } from "@/components/shell";
-import { Carregando, Kpi, Vazio } from "@/components/blocos";
+import { Carregando, Falha, Kpi, Vazio } from "@/components/blocos";
 import { Aviso } from "@/components/aviso";
 import { Segmentado } from "@/components/segmentado";
 import { api, dataBR, DIAS, MESES, num, plural, type Dia, type Unidade } from "@/lib/api";
@@ -18,18 +18,17 @@ import { api, dataBR, DIAS, MESES, num, plural, type Dia, type Unidade } from "@
 type Cel = { precisa: number; minimo: number; demanda: number | null; escaladas: number | null };
 type Pessoas = { dias: Record<string, Record<string, Cel>>; quadro: Record<string, number>; setores: string[] };
 type Previsao = { unidade: Unidade; aviso: string | null; dias: Dia[]; escala_base: string | null; pessoas: Pessoas };
-const abrev = (s: string) => s.slice(0, 4);
 
 export default function PaginaPrevisao() {
-  const { unidade, ano, mes } = useSelecao();
+  const { unidade, ano, mes, aparencia: { movimento } } = useSelecao();
   const [p, setP] = useState<Previsao | null>(null);
   const [erro, setErro] = useState("");
   const [vista, setVista] = useState<"pessoas" | "pedidos">("pessoas");
-  useEffect(() => {
-    api<Previsao>(`/previsao?unidade=${encodeURIComponent(unidade)}&ano=${ano}&mes=${mes}`).then(setP).catch((e) => setErro(e.message));
-  }, [unidade, ano, mes]);
+  const ler = useCallback(() => api<Previsao>(`/previsao?unidade=${encodeURIComponent(unidade)}&ano=${ano}&mes=${mes}`)
+    .then((x) => { setP(x); setErro(""); }).catch((e) => setErro((e as Error).message)), [unidade, ano, mes]);
+  useEffect(() => { ler(); }, [ler]);
 
-  if (erro) return <Aviso tipo="erro">{erro}</Aviso>;
+  if (erro) return <Falha erro={erro} denovo={ler} />;
   if (!p) return <Carregando texto="Carregando previsão…" />;
   if (!p.dias.length) {
     // unidade sem movimento importado: só pessoas por setor
@@ -37,7 +36,7 @@ export default function PaginaPrevisao() {
     if (!dias.length) return <Vazio texto={p.aviso ?? "Esta unidade não tem previsão de movimento."} />;
     return (
       <div className="mx-auto max-w-6xl space-y-4">
-        <Cabecalho titulo="Previsão de movimento" sub={`${unidade} — ${MESES[mes - 1]} de ${ano} · sem movimento importado: só o mínimo por setor`} />
+        <Topo sub={`${unidade} — ${MESES[mes - 1]} de ${ano} · sem movimento importado: só o mínimo por setor`} />
         <ResumoPessoas p={p} />
         <Card size="sm"><CardHeader><CardTitle className="flex items-center gap-1 text-sm">Pessoas por setor em cada dia <ExplicaPessoas p={p} /></CardTitle></CardHeader>
           <CardContent><Calendario dias={dias} p={p} vista="pessoas" /></CardContent></Card>
@@ -52,18 +51,18 @@ export default function PaginaPrevisao() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-4">
-      <Cabecalho titulo="Previsão de movimento" sub={`${unidade} — ${MESES[mes - 1]} de ${ano}`}
+      <Topo sub={`${unidade} — ${MESES[mes - 1]} de ${ano}`}
         info={<InfoTip popover rotulo="Como é calculado">
           <p className="font-medium">Como é calculado</p>
           <p>Mediana dos dias comuns do mesmo mês e dia da semana no ano anterior, multiplicada pelo efeito que cada feriado, data comercial, véspera e dia seguinte teve no histórico da própria unidade.</p>
           <p>Com 4 semanas de movimento real no ano, os dias seguintes são corrigidos pelo realizado das últimas 8 semanas{ajuste !== 1 ? ` (correção atual: ${ajuste > 1 ? "+" : ""}${Math.round((ajuste - 1) * 100)}%)` : ""}.</p>
         </InfoTip>}
         extra={<Segmentado rotulo="O que mostrar" valor={vista} aoMudar={setVista}
-          opcoes={[{ valor: "pessoas", rotulo: "Pessoas" }, { valor: "pedidos", rotulo: "Movimento" }]} />} />
+          opcoes={[{ valor: "pessoas", rotulo: "Pessoas" }, { valor: "pedidos", rotulo: movimento[0].toUpperCase() + movimento.slice(1) }]} />} />
       {p.aviso && <Aviso>{p.aviso}</Aviso>}
 
       <div className="grid grid-cols-2 gap-3">
-        <Kpi rotulo="Movimento previsto no mês" valor={num(total)} sub={reais.length ? `${reais.length} dias já com movimento real` : "nenhum dia realizado ainda"} />
+        <Kpi rotulo={`Previsão de ${movimento} no mês`} valor={num(total)} sub={reais.length ? `${reais.length} dias já com movimento real` : "nenhum dia realizado ainda"} />
         <Kpi rotulo="Dias de pico" valor={picos.length} sub={picos.slice(0, 4).map((d) => d.data.slice(8)).join(", ")} />
       </div>
 
@@ -71,7 +70,7 @@ export default function PaginaPrevisao() {
 
       <Card size="sm">
         <CardHeader>
-          <CardTitle className="flex items-center gap-1 text-sm">{vista === "pessoas" ? "Pessoas por setor em cada dia" : "Movimento previsto em cada dia"}{vista === "pessoas" && <ExplicaPessoas p={p} />}</CardTitle>
+          <CardTitle className="flex items-center gap-1 text-sm">{vista === "pessoas" ? "Pessoas por setor em cada dia" : `Previsão de ${movimento} em cada dia`}{vista === "pessoas" && <ExplicaPessoas p={p} />}</CardTitle>
         </CardHeader>
         <CardContent><Calendario dias={p.dias} p={p} vista={vista} /></CardContent>
       </Card>
@@ -86,9 +85,9 @@ function ExplicaPessoas({ p }: { p: Previsao }) {
     <InfoTip popover rotulo="Como ler">
       <p><b>Número do setor</b> = quantas pessoas o dia precisa: o maior entre o que o movimento pede e o mínimo do setor.</p>
       {p.escala_base ? (
-        <p>A cor compara com a escala base “{p.escala_base}”: <b className="text-emerald-700">verde</b> coberto, <b className="text-amber-700">âmbar</b> abaixo do que precisa, <b className="text-red-700">vermelho</b> abaixo do mínimo.</p>
+        <p>A cor compara com a escala aprovada “{p.escala_base}”: <b className="text-emerald-700">verde</b> coberto, <b className="text-amber-700">âmbar</b> abaixo do que precisa, <b className="text-red-700">vermelho</b> abaixo do mínimo.</p>
       ) : (
-        <p>Sem escala base no mês, não há cor. <Link href="/escala" className="text-primary underline">Gere a escala e marque como base</Link> para ver os buracos.</p>
+        <p>Sem escala aprovada no mês, não há cor. <Link href="/escala" className="text-primary underline">Gere e aprove a escala</Link> para ver os buracos.</p>
       )}
       <p className="text-muted-foreground">Clique num dia para ver o detalhe.</p>
     </InfoTip>
@@ -122,10 +121,10 @@ function Calendario({ dias, p, vista }: { dias: Dia[]; p: Previsao; vista: "pess
               {d.real != null && <div className="text-[10px] text-emerald-700">real {num(d.real)}</div>}
               {!d.data_especial && d.obs && <div className="mt-0.5 line-clamp-2 text-[10px] leading-tight text-muted-foreground">{d.obs}</div>}
             </> : fechado ? <div className="mt-1">fechado</div> : (
-              <div className="mt-1 flex flex-wrap gap-0.5">
+              <div className="mt-1 grid gap-0.5">
                 {p.pessoas.setores.filter((s) => pes[s]).map((s) => (
-                  <span key={s} className={cn("rounded px-1 text-[10.5px] tabular-nums leading-4", corSetor(pes[s]))}>
-                    <span className="opacity-60">{abrev(s)}</span> <b>{pes[s].precisa}</b>
+                  <span key={s} title={s} className={cn("flex justify-between gap-1 rounded px-1 text-[10.5px] tabular-nums leading-4", corSetor(pes[s]))}>
+                    <span className="truncate opacity-70">{s}</span><b>{pes[s].precisa}</b>
                   </span>
                 ))}
               </div>
@@ -138,7 +137,7 @@ function Calendario({ dias, p, vista }: { dias: Dia[]; p: Previsao; vista: "pess
           <Popover key={d.data}>
             <PopoverTrigger render={<button type="button" className="block w-full rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring">{caixa}</button>} />
             <PopoverContent className="w-80 text-xs">
-              <div className="font-medium">{dataBR(d.data)} ({DIAS[d.dsem]}){d.pedidos != null && <span className="font-normal text-muted-foreground"> · movimento previsto {num(d.pedidos)}</span>}</div>
+              <div className="font-medium">{dataBR(d.data)} ({DIAS[d.dsem]}){d.pedidos != null && <span className="font-normal text-muted-foreground"> · previsão {num(d.pedidos)}</span>}</div>
               {(d.data_especial || d.obs) && <div className="text-marca-escura">{d.data_especial ?? d.obs}</div>}
               <table className="mt-1 w-full tabular-nums">
                 <thead className="text-muted-foreground"><tr className="text-right"><th className="text-left font-normal">Setor</th><th className="font-normal">Precisa</th><th className="font-normal">Mínimo</th>
@@ -213,7 +212,7 @@ function ResumoPessoas({ p }: { p: Previsao }) {
                         : <Badge variant="outline" className="border-emerald-300 bg-emerald-50 text-emerald-800">coberto</Badge>
                     ) : curto
                       ? <Badge variant="outline" className="border-red-300 bg-red-50 text-red-800" title="O quadro rende menos por dia do que o setor precisa em média">quadro curto</Badge>
-                      : <Badge variant="outline" className="text-muted-foreground" title="Sem escala base no mês para comparar">sem escala</Badge>}
+                      : <Badge variant="outline" className="text-muted-foreground" title="Sem escala aprovada no mês para comparar">sem escala</Badge>}
                   </td>
                 </tr>
               );

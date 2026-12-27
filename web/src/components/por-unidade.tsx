@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { Plus } from "lucide-react";
-import { cn } from "cn";
+import { NomesUnidades } from "@/components/marcar-unidades";
+import { SeletorUnidade } from "@/components/seletor-unidade";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -54,7 +55,7 @@ export function PorUnidade({ unidades, diferencas, campos, salvar }: {
       {livres.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-xs text-muted-foreground">Seguem o padrão:</span>
-          {livres.map((u) => <Badge key={u.nome} variant="outline">{u.nome}</Badge>)}
+          <NomesUnidades nomes={livres.map((u) => u.nome)} />
         </div>
       )}
       {alvo !== null && <Editor inicial={alvo} livres={livres} campos={campos} salvar={salvar} fechar={() => setAlvo(null)} />}
@@ -80,12 +81,7 @@ function Editor({ inicial, livres, campos, salvar, fechar }: {
           {!inicial && (
             <fieldset>
               <legend className="mb-1.5 text-sm font-medium">Qual unidade?</legend>
-              <div className="flex flex-wrap gap-1.5">
-                {livres.map((u) => (
-                  <button key={u.nome} type="button" aria-pressed={u.nome === nome} onClick={() => setNome(u.nome)}
-                    className={cn("rounded-full border px-3 py-1 text-sm", u.nome === nome ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted")}>{u.nome}</button>
-                ))}
-              </div>
+              <SeletorUnidade className="h-9 w-full" unidades={livres} valor={nome} aoMudar={setNome} />
             </fieldset>
           )}
           {/* a chave recarrega os campos ao trocar de unidade */}

@@ -1,15 +1,18 @@
 """Cadastro (unidades, turnos, colaboradores, indisponibilidades), configurações e simulações salvas.
 
-As pessoas vêm da planilha importada em Configurações → Dados. Simulações ficam numa tabela à parte e nunca alteram o cadastro.
+As pessoas vêm da planilha (Importar planilhas) ou da tela Pessoas. Simulações ficam numa tabela à parte e nunca alteram o cadastro.
 """
+import collections
 import csv
 import datetime as dt
+import functools
 import io
 import json
 import os
 import re
 import sqlite3
 import unicodedata
+import uuid
 
 PASTA = os.path.dirname(os.path.abspath(__file__))
 # No servidor o banco fica num volume (DB_PATH); localmente, na pasta do projeto.
@@ -22,13 +25,16 @@ create table if not exists unidade (
   tipo text default 'loja',       -- loja (escala pelo movimento) ou outro (só pelos mínimos, ex.: depósito, escritório)
   referencia text,                -- unidade cuja demanda é usada enquanto esta não tem histórico
   fator_referencia real default 1.0,
-  ativa integer default 1         -- 0 = fechada ou ainda não aberta: some das telas, mas os dados ficam
+  ativa integer default 1,        -- 0 = fechada ou ainda não aberta: some das telas, mas os dados ficam
+  codigo text, razao_social text, cnpj text, cidade text   -- identificação, só para achar a unidade
 );
 create table if not exists turno (
   nome text primary key, descricao text,
   dias text,                      -- json {"0": ["15:40", "23:30"], ...}; 0 = segunda
   intervalo_min integer,
-  ciclico integer                 -- 1 = o simulador escolhe as folgas; 0 = dias fixos do turno
+  ciclico integer,                -- 1 = o simulador escolhe as folgas; 0 = dias fixos do turno ou ciclo
+  regime text,                    -- tipo de escala (4x3, 12x36, 4x2...); vazio = segue as folgas por semana da regra
+  rodizio text                    -- json {horarios: [[entrada, saida]...], semanas: n}: troca de horário a cada n semanas
 );
 create table if not exists colaborador (
   id text primary key, nome text, unidade text, equipe text, cargo text, setor text,
@@ -67,7 +73,7 @@ REGRAS = {
     "horas_dia_max_final": 8,
     "interjornada_h": 11,          # CLT art. 66
     "intervalo_min_acima_6h": 60,  # CLT art. 71; menos que isso só com norma coletiva
-    # Preferências (Configurações → Preferências): como o motor monta, sem relação com a lei.
+    # Preferências (tela Preferências): como o motor monta, sem relação com a lei.
     "margem_demanda": 0,           # % somado ao movimento previsto antes de calcular as pessoas
     "evitar_pico": 1,              # folga nesses dias: 0 = não evita, 1 = evita, 2 = evita muito
     "evitar_feriado": 1,
@@ -75,7 +81,7 @@ REGRAS = {
     "equilibrar_fds": True,        # dividir por igual as folgas de fim de semana no setor
     "pedido_folga": 1,             # 0 = só se sobrar gente, 1 = normal, 2 = quase sempre
     "jornada_40": False,           # montar em 40h/8h antes de 16/12/2027
-    "entrada_12x36": "11:30",      # sugestão ao marcar 12x36 no Cenário
+    "entrada_12x36": "11:30",      # sugestão ao marcar 12x36 nos Ajustes do mês
     "intervalo_12x36": 60,
 }
 # Faixa aceita em cada número; o que não está aqui é sim/não, hora ou lista de dias.
@@ -89,6 +95,20 @@ DECIMAIS = {"horas_semana_max", "horas_semana_max_final", "horas_dia_max", "hora
 JORNADA_FINAL_DESDE = dt.date(2027, 12, 16)  # EC 141/2026: fim da transição de 42h para 40h
 
 
+class EntradaInvalida(ValueError):
+    """Dado que veio errado de fora: em qualquer rota vira 400 com esta mensagem (erros.py)."""
+
+
+def dia(iso):
+    try:
+        return dt.date.fromisoformat(str(iso)[:10])
+    except ValueError:
+        raise EntradaInvalida(f"Data inválida: {str(iso)[:20] or 'vazia'}.") from None
+
+
+DADOS_UNIDADE = {"codigo": 20, "razao_social": 120, "cnpj": 18, "cidade": 80}  # campo: tamanho máximo
+
+
 def conectar():
     con = sqlite3.connect(DB)
     con.row_factory = sqlite3.Row
@@ -99,6 +119,12 @@ def conectar():
             con.execute(f"alter table {tabela} add column {coluna} text")
     if "ativa" not in {r[1] for r in con.execute("pragma table_info(unidade)")}:
         con.execute("alter table unidade add column ativa integer default 1")
+    for coluna in DADOS_UNIDADE:
+        if coluna not in {r[1] for r in con.execute("pragma table_info(unidade)")}:
+            con.execute(f"alter table unidade add column {coluna} text")
+    for coluna in ("regime", "rodizio"):
+        if coluna not in {r[1] for r in con.execute("pragma table_info(turno)")}:
+            con.execute(f"alter table turno add column {coluna} text")
     return con
 
 
@@ -209,44 +235,201 @@ def _semana(v):
     return list(v) if isinstance(v, list) else [v] * 7
 
 
-def minimos_geral():
+def _chaves_minimo(turno):
+    """(chave do geral, começo da chave da unidade) dos mínimos do dia inteiro ou de um turno do dia (pelo id)."""
+    return (f"minimo_turno:{turno}", f"minimo_turno:{turno}:") if turno else ("minimo_geral", "minimo:")
+
+
+def minimos_geral(turno=None):
     """Mínimo de pessoas por setor e dia da semana que vale para todas as unidades."""
-    return {s: _semana(v) for s, v in config("minimo_geral", {}).items()}
+    return {s: _semana(v) for s, v in config(_chaves_minimo(turno)[0], {}).items()}
 
 
-def minimos_loja(unidade):
+def minimos_loja(unidade, turno=None):
     """Só o que a unidade sobrescreve: {setor: [7 valores ou None = usa o geral]}."""
-    return {s: _semana(v) for s, v in config(f"minimo:{unidade}", {}).items()}
+    return {s: _semana(v) for s, v in config(_chaves_minimo(turno)[1] + unidade, {}).items()}
 
 
-def minimos(unidade):
+def minimos(unidade, turno=None):
     """Mínimo efetivo da unidade: {setor: [seg..dom]}; a unidade sobrescreve o geral dia a dia."""
-    out = minimos_geral()
-    for s, v in minimos_loja(unidade).items():
+    out = minimos_geral(turno)
+    for s, v in minimos_loja(unidade, turno).items():
         g = out.get(s, [0] * 7)
         out[s] = [g[k] if x is None else x for k, x in enumerate(v)]
     return out
 
 
+def salvar_minimos(valores, unidade=None, turno=None):
+    geral, loja = _chaves_minimo(turno)
+    # na unidade, setor sem nenhum dia próprio volta a usar só o geral
+    salvar_config(loja + unidade if unidade else geral, {s: v for s, v in valores.items() if not unidade or any(x is not None for x in v)})
+
+
+# ------------------------------------------------------------------ turnos do dia
+def turnos_dia(unidade=None):
+    """Partes do dia que precisam de gente, criadas pela empresa: [{id, nome, inicio, fim}]. Vazio = o mínimo é só por dia.
+    A unidade que tem os próprios não usa os gerais."""
+    return (config(f"turnos_dia:{unidade}") if unidade else None) or config("turnos_dia", [])
+
+
+def salvar_turnos_dia(lista, unidade=None):
+    """O id não muda quando o nome muda: é ele que liga o turno aos mínimos."""
+    if unidade and unidade not in {u["nome"] for u in unidades()}:
+        raise ValueError(f"Unidade desconhecida: {unidade}.")
+    if len(lista) > 6:
+        raise ValueError("Use no máximo 6 turnos do dia.")
+    limpos = []
+    for t in lista:
+        nome, ini, fim = _texto(t.get("nome"))[:20], t.get("inicio") or "", t.get("fim") or ""
+        if not nome:
+            raise ValueError("Dê um nome a cada turno.")
+        if not all(re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", h) for h in (ini, fim)) or ini == fim:
+            raise ValueError(f"Confira o horário do turno {nome}: o início e o fim têm de ser diferentes.")
+        if normaliza(nome) in {normaliza(x["nome"]) for x in limpos}:
+            raise ValueError(f"O turno {nome} está repetido.")
+        ident = t.get("id") if re.fullmatch(r"[0-9a-f]{8}", t.get("id") or "") else uuid.uuid4().hex[:8]
+        limpos.append({"id": ident, "nome": nome, "inicio": ini, "fim": fim})
+    salvar_config(f"turnos_dia:{unidade}" if unidade else "turnos_dia", limpos)
+
+
 # ------------------------------------------------------------------ turnos
+_DIA, _HORA = r"(seg|ter|qua|qui|sex|sab|dom)[a-z]*(?:-feira)?", r"(\d{1,2})(?:[:h](\d{2})?)?"
+_TURNO = re.compile(rf"{_DIA}(?:\s*(?:-|a|ate)\s*{_DIA})?\s*:?\s*(?:das\s+)?{_HORA}\s*(?:-|as|a|ate)\s*{_HORA}")
+
+
 def ler_turno(texto):
-    """'Seg-qui 08:00-18:00, sex 08:00-17:00, folga domingo' → {0: (08:00, 18:00), ..., 4: (08:00, 17:00)}."""
+    """'Seg-qui 08:00-18:00, sex 08:00-17:00, folga domingo' → {0: (08:00, 18:00), ..., 4: (08:00, 17:00)}.
+    Aceita também 'segunda a sexta das 8h às 17h' e faixa que vira a semana ('sáb-ter'). O que não entende é erro, nunca é pulado."""
     dias = {}
-    for parte in texto.split(","):
-        m = re.search(r"([a-zá]{3})(?:\s*-\s*([a-zá]{3}))?\s+(\d\d:\d\d)\s*-\s*(\d\d:\d\d)", normaliza(parte))
-        if not m:
+    for parte in re.split(r"[,;]", texto):
+        parte = " ".join(normaliza(parte.replace("–", "-")).split())
+        if not parte or parte.startswith("folga"):
             continue
+        m = _TURNO.fullmatch(parte)
+        if not m or int(m[3]) > 23 or int(m[5]) > 23 or int(m[4] or 0) > 59 or int(m[6] or 0) > 59:
+            raise ValueError(f"turno não reconhecido: {texto} (exemplo: Seg-sex 08:00-17:00)")
         i = DIAS_CURTOS.index(m[1])
         f = DIAS_CURTOS.index(m[2]) if m[2] else i
-        for d in range(i, f + 1):
-            dias[str(d)] = [m[3], m[4]]
+        for k in range((f - i) % 7 + 1):
+            dias[str((i + k) % 7)] = [f"{int(m[3]):02d}:{m[4] or '00'}", f"{int(m[5]):02d}:{m[6] or '00'}"]
+    if not dias:
+        raise ValueError(f"turno não reconhecido: {texto} (exemplo: Seg-sex 08:00-17:00)")
     return dias
+
+
+_TIPO = re.compile(r"\b(\d{1,2})\s*x\s*(\d{1,2})\b")
+
+
+@functools.lru_cache
+def tipo_escala(regime):
+    """O que o nome do tipo quer dizer. Um tipo novo não precisa de código: qualquer "AxB" que caiba numa das três famílias vale.
+
+    semana: soma 7 (5x2, 4x3): B folgas por semana, em dias que o sistema escolhe.
+    plantão: em horas (12x36, 24x72): um dia de trabalho e o descanso até completar o ciclo.
+    rodízio: em dias corridos (4x2, 4x4): A de trabalho e B de folga, sem olhar o dia da semana.
+    """
+    m = _TIPO.fullmatch(regime)
+    a, b = (int(m[1]), int(m[2])) if m else (0, 0)
+    if a in (12, 24) and b >= 24:
+        if (a + b) % 24:
+            raise ValueError(f"tipo de escala {regime} não fecha em dias inteiros (exemplos: 12x36, 24x48, 24x72)")
+        return {"familia": "plantao", "trabalha": 1, "folga": (a + b) // 24 - 1, "horas": a}
+    if not (1 <= a <= 14 and 1 <= b <= 14):
+        raise ValueError(f"tipo de escala não reconhecido: {regime} (exemplos: 5x2, 4x3, 12x36, 4x2)")
+    return {"familia": "semana" if a + b == 7 else "rodizio", "trabalha": a, "folga": b, "horas": None}
+
+
+def folgas_na_pior_semana(regime):
+    t = tipo_escala(regime)
+    a, n = t["trabalha"], t["trabalha"] + t["folga"]
+    return min(sum((k + d) % n >= a for d in range(7)) for k in range(n))
+
+
+_A_CADA = re.compile(r"\s*(?:a cada (\d{1,2}) semanas?|toda semana)\s*$")
+
+
+def ler_escala(texto, regras):
+    """O turno como a pessoa escreve. Com '>' o horário se reveza: '06:00-14:00 > 14:00-22:00 a cada 2 semanas'."""
+    partes = texto.split(">")
+    e = _ler_um_horario(partes[0], regras)
+    if len(partes) == 1:
+        return {**e, "rodizio": None}
+    if e["regime"] and tipo_escala(e["regime"])["familia"] != "semana":
+        raise ValueError(f"no {e['regime']} o horário não se reveza: use um horário só")
+    if len({tuple(h) for h in e["dias"].values()}) > 1:
+        raise ValueError("no rodízio, use o mesmo horário em todos os dias da semana")
+    fim = normaliza(partes[-1])
+    m = _A_CADA.search(fim)
+    semanas = int(m[1] or 1) if m else 1
+    if not 1 <= semanas <= 12:
+        raise ValueError("o rodízio troca a cada 1 a 12 semanas")
+    partes[-1] = fim[:m.start()] if m else fim
+    horarios = [next(iter(e["dias"].values())), *(ler_turno(f"seg {p.strip()}")["0"] for p in partes[1:])]
+    if len(horarios) > 6:
+        raise ValueError("use no máximo 6 horários no rodízio")
+    return {**e, "rodizio": {"horarios": horarios, "semanas": semanas}}
+
+
+def turmas(texto):
+    """O mesmo rodízio começando em cada um dos horários: quem fica em turmas diferentes nunca faz o mesmo horário na mesma semana."""
+    faixa = r"\d{1,2}:\d\d-\d{1,2}:\d\d"
+    hs = re.findall(faixa, texto) if ">" in texto else []
+    out = []
+    for k in range(len(hs)):
+        giro = iter(hs[k:] + hs[:k])
+        out.append(re.sub(faixa, lambda _: next(giro), texto))
+    return out or [texto]
+
+
+def horario(turno, d):
+    """[entrada, saída] da pessoa no dia, ou None se o turno não tem esse dia. O rodízio segue a semana do calendário (seg a dom),
+    e não o mês: assim continua certo de um mês para o outro sem depender da escala anterior."""
+    h, r = turno["dias"].get(str(d.weekday())), turno.get("rodizio")
+    if not h or not r:
+        return h
+    return r["horarios"][(d.toordinal() - 1) // 7 // r["semanas"] % len(r["horarios"])]
+
+
+def horarios_do_turno(turno):
+    return (turno.get("rodizio") or {}).get("horarios") or list(turno["dias"].values())
+
+
+def _ler_um_horario(texto, regras):
+    """Turno com ou sem tipo: '12x36 07:00-19:00', '4x3 08:00-18:00', 'Seg-sex 08:00-17:00' → {dias, regime, ciclico}."""
+    limpo = normaliza(texto)
+    m = _TIPO.search(limpo)
+    if not m:
+        dias = ler_turno(texto)
+        return {"dias": dias, "regime": None, "ciclico": len(dias) == 7}
+    regime, resto = f"{int(m[1])}x{int(m[2])}", (limpo[:m.start()] + limpo[m.end():]).replace("escala", "").strip(" ,;:-")
+    tipo = tipo_escala(regime)
+    if tipo["familia"] != "plantao" and folgas_na_pior_semana(regime) < regras["folgas_semana"]:
+        raise ValueError(f"escala {regime} não dá as {regras['folgas_semana']} folgas por semana da regra (página Folgas e domingos)")
+    if not re.search(r"\d", resto):
+        raise ValueError(f"escala {regime} sem horário (exemplo: {regime} {'07:00-19:00' if tipo['horas'] == 12 else '08:00-08:00' if tipo['horas'] else '08:00-17:00'})")
+    dias = ler_turno(resto if re.search(r"\b(seg|ter|qua|qui|sex|sab|dom)", resto) else f"seg-dom {resto}")
+    if tipo["familia"] == "semana" and len(dias) < 7:  # "5x2 seg-sex 08:00-17:00": dias fixos
+        if len(dias) != tipo["trabalha"]:
+            raise ValueError(f"escala {regime} são {tipo['trabalha']} dias de trabalho e o turno tem {len(dias)}")
+        return {"dias": dias, "regime": None, "ciclico": False}
+    if len(dias) < 7:
+        raise ValueError(f"escala {regime} não usa dias da semana: informe só o horário")
+    if tipo["horas"] and any(horas(*h) != tipo["horas"] for h in dias.values()):
+        raise ValueError(f"no {regime} a saída é {tipo['horas']} horas depois da entrada")
+    # 5x2 é o próprio padrão: sem tipo gravado, acompanha a regra da empresa.
+    return {"dias": dias, "regime": None if regime == "5x2" else regime, "ciclico": tipo["familia"] == "semana"}
+
+
+def folgas_da_semana(turno, regras):
+    """Folgas por semana da pessoa: a regra ou, se o tipo dela dá mais (4x3), as do tipo."""
+    t = tipo_escala(turno["regime"]) if turno.get("regime") else None
+    return max(regras["folgas_semana"], t["folga"] if t and t["familia"] == "semana" else 0)
 
 
 def horas(entrada, saida, intervalo_min=0):
     """Horas trabalhadas num dia (turno que passa da meia-noite conta inteiro)."""
     h = lambda t: int(t[:2]) + int(t[3:]) / 60
-    dur = (h(saida) - h(entrada)) % 24
+    dur = (h(saida) - h(entrada)) % 24 or 24  # entrada igual à saída = plantão de 24h
     return dur - intervalo_min / 60
 
 
@@ -266,7 +449,7 @@ def horas_noturnas(entrada, saida):
 
 def turnos():
     with conectar() as con:
-        return {r["nome"]: {**dict(r), "dias": json.loads(r["dias"])} for r in con.execute("select * from turno")}
+        return {r["nome"]: {**dict(r), "dias": json.loads(r["dias"]), "rodizio": json.loads(r["rodizio"] or "null")} for r in con.execute("select * from turno")}
 
 
 ATIVO = "(demissao is null or demissao='')"
@@ -286,7 +469,7 @@ def unidades():
 
 
 def pendencias():
-    """O que falta no cadastro e muda a escala. Corrige-se na planilha de pessoas e importa-se de novo."""
+    """O que falta no cadastro e muda a escala. Corrige-se em Pessoas ou importando a planilha de novo."""
     regras = [("sem unidade", "Fica fora de todas as escalas.", "coalesce(unidade,'')=''"),
               ("sem setor", "Não entra nos mínimos nem na cobertura.", "coalesce(unidade,'')<>'' and coalesce(setor,'')=''"),
               ("sem sexo", "Recebe a regra de domingo das mulheres (folga a cada 2 semanas).", "coalesce(sexo,'')=''"),
@@ -297,20 +480,59 @@ def pendencias():
             for p, e, cond in regras]
 
 
-def sem_expediente(d, calendario_fecha):
-    """Unidades sem expediente na data. O que foi marcado no simulador (`config expediente`, {data: [unidades]})
-    substitui o padrão do calendário, em que `loja_fecha` fecha as unidades do tipo loja."""
-    marcado = config("expediente", {}).get(d.isoformat())
-    if marcado is not None:
-        return set(marcado)
-    return {u["nome"] for u in unidades() if u["tipo"] == "loja"} if calendario_fecha else set()
+# ------------------------------------------------------------------ datas próprias (feriado local, inventário, festa...)
+TIPOS_DATA = ("feriado_municipal", "feriado_estadual", "comercial")
+
+
+def datas():
+    """[{data, nome, tipo, repete (todo ano), fecha (ninguém trabalha), unidades ([] = todas)}]. As nacionais vêm de previsao.nacionais."""
+    return config("datas", [])
+
+
+def salvar_datas(lista):
+    existentes, limpas = {u["nome"] for u in unidades()}, []
+    for x in lista:
+        nome = _texto(x.get("nome"))
+        if not nome or x.get("tipo") not in TIPOS_DATA:
+            raise ValueError("Preencha o nome e o tipo da data.")
+        if fora := set(x.get("unidades") or []) - existentes:
+            raise ValueError(f"Unidade desconhecida: {', '.join(sorted(fora))}.")
+        limpas.append({"data": dia(x.get("data")).isoformat(), "nome": nome[:60], "tipo": x["tipo"], "repete": bool(x.get("repete")),
+                       "fecha": bool(x.get("fecha")), "unidades": sorted(set(x.get("unidades") or []))})
+    salvar_config("datas", sorted(limpas, key=lambda x: x["data"]))
+
+
+# ------------------------------------------------------------------ personalização
+APARENCIA = {"empresa": "", "cor": "azul", "logo": None, "movimento": "movimento", "usa_movimento": True, "tipos_ausencia": []}
+CORES = ("azul", "petroleo", "verde", "roxo", "rosa", "vinho", "grafite")
+
+
+def aparencia():
+    return {**APARENCIA, **config("aparencia", {})}
+
+
+def salvar_aparencia(novos):
+    """Nome, logo, cor e palavras da empresa. Opção nova entra em APARENCIA e na tela Personalizar."""
+    a = {**aparencia(), **{k: v for k, v in novos.items() if k in APARENCIA}}
+    a["empresa"], a["movimento"] = _texto(a["empresa"])[:60], _texto(a["movimento"]).lower()[:30] or "movimento"
+    a["usa_movimento"] = bool(a["usa_movimento"])
+    a["tipos_ausencia"] = list(dict.fromkeys(t for x in a["tipos_ausencia"] if (t := _texto(x)[:40]) and t not in TIPOS_MANUAIS))
+    if a["cor"] not in CORES:
+        raise ValueError("Cor desconhecida.")
+    if a["logo"] and (len(a["logo"]) > 400_000 or not re.fullmatch(r"data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+", a["logo"])):
+        raise ValueError("Use um logo em PNG, JPG ou WEBP de até 300 KB.")
+    salvar_config("aparencia", a)
+
+
+def tipos_ausencia():
+    return [*TIPOS_MANUAIS[:-1], *aparencia()["tipos_ausencia"], PEDIDO]
 
 
 def salvar_expediente(dias):
     """{data: [unidades sem expediente]} ou {data: None} para voltar ao padrão do calendário. As outras datas não mudam."""
     existentes, atual = {u["nome"] for u in unidades()}, config("expediente", {})
     for iso, us in dias.items():
-        iso = dt.date.fromisoformat(iso).isoformat()  # ValueError se a data for inválida
+        iso = dia(iso).isoformat()
         if us is None:
             atual.pop(iso, None)
         else:
@@ -320,12 +542,12 @@ def salvar_expediente(dias):
     salvar_config("expediente", dict(sorted(atual.items())))
 
 
-def aplicar_folga_fixa(turno, folga_fixa):
-    """Folga fixa da unidade (ex.: escritório folga sábado e domingo; 0 = segunda): tira esses dias do turno e o
-    torna de dias fixos. Vale por cima do turno."""
+def aplicar_folga_fixa(turno, folga_fixa, folgas):
+    """Dias em que a unidade não abre (ex.: escritório, sábado e domingo; 0 = segunda): saem do turno. Se eles já dão as
+    `folgas` da semana, o turno vira de dias fixos; se faltam folgas (fecha só no domingo), o sistema escolhe as outras."""
     if not folga_fixa:
         return turno
-    return {**turno, "ciclico": False, "dias": {k: v for k, v in turno["dias"].items() if int(k) not in folga_fixa}}
+    return {**turno, "ciclico": turno["ciclico"] and len(folga_fixa) < folgas, "dias": {k: v for k, v in turno["dias"].items() if int(k) not in folga_fixa}}
 
 
 def modelos_folga():
@@ -364,11 +586,47 @@ def salvar_modelos_folga(modelos):
     salvar_config("modelos_folga", limpos)
 
 
+def cnpj(v):
+    """CNPJ conferido e com pontuação; vazio = None. Aceita também o alfanumérico (letras nos 12 primeiros, desde 07/2026)."""
+    c = re.sub(r"[.\-/\s]", "", _texto(v)).upper()
+    if not c:
+        return None
+    if c.isdigit():
+        c = c.zfill(14)  # o Excel come os zeros da frente
+    certo = re.fullmatch(r"[0-9A-Z]{12}[0-9]{2}", c) and len(set(c)) > 1
+    for n in (12, 13) if certo else ():
+        resto = sum((ord(x) - 48) * (2 + i % 8) for i, x in enumerate(reversed(c[:n]))) % 11
+        certo = certo and int(c[n]) == (0 if resto < 2 else 11 - resto)
+    if not certo:
+        raise ValueError(f"CNPJ inválido: {_texto(v)}. Confira os números")
+    return f"{c[:2]}.{c[2:5]}.{c[5:8]}/{c[8:12]}-{c[12:]}"
+
+
+def _dados_unidade(campos):
+    """Só os campos de identificação que vieram, limpos e conferidos."""
+    limpos = {k: cnpj(campos[k]) if k == "cnpj" else _texto(campos[k]) or None for k in DADOS_UNIDADE if k in campos}
+    for k, v in limpos.items():
+        if v and len(v) > DADOS_UNIDADE[k]:
+            raise ValueError(f"{k.replace('_', ' ')}: use até {DADOS_UNIDADE[k]} letras")
+    return limpos
+
+
+def _codigos_repetidos(por_unidade):
+    """{unidade: código} → mensagem do primeiro código usado por duas unidades, ou None."""
+    vistos = {}
+    for nome, cod in por_unidade.items():
+        if cod and (outro := vistos.setdefault(normaliza(cod), nome)) != nome:
+            return f"o código {cod} está em duas unidades: {outro} e {nome}"
+
+
 def atualizar_unidade(nome, **campos):
     if "folga_fixa" in campos:
         salvar_config(f"folga_fixa:{nome}", sorted({int(d) for d in campos.pop("folga_fixa") or [] if 0 <= int(d) <= 6}))
+    dados = _dados_unidade(campos)
+    if dados.get("codigo") and (rep := _codigos_repetidos({u["nome"]: u["codigo"] for u in unidades()} | {nome: dados["codigo"]})):
+        raise ValueError(f"{rep[0].upper()}{rep[1:]}.")
     permitidos = {"tipo", "referencia", "fator_referencia", "ativa"}
-    campos = {k: v for k, v in campos.items() if k in permitidos}
+    campos = {k: v for k, v in campos.items() if k in permitidos} | dados
     if not campos:
         return
     if "ativa" in campos:
@@ -380,28 +638,85 @@ def atualizar_unidade(nome, **campos):
 
 
 # ------------------------------------------------------------------ planilhas (.xlsx ou .csv)
-def ler_planilha(conteudo, arquivo, obrigatorias):
-    """Linhas da planilha como [{coluna: valor}], com o nome das colunas sem acento e em minúsculas."""
+# Campo → nomes de coluna aceitos sem a pessoa precisar indicar.
+COLUNAS_PESSOAS = {
+    "nome": ("nome", "nome completo", "colaborador", "funcionario", "empregado"),
+    "unidade": ("unidade", "loja", "filial", "local", "posto", "estabelecimento", "empresa"),
+    "setor": ("setor", "departamento", "area", "equipe", "centro de custo"),
+    "turno": ("turno", "horario", "jornada", "horario de trabalho", "escala"),
+    "matricula": ("matricula", "matr", "registro", "chapa", "codigo", "id"),
+    "cargo": ("cargo", "funcao"), "sexo": ("sexo", "genero"),
+    "admissao": ("admissao", "data de admissao", "data admissao", "dt admissao"), "intervalo": ("intervalo", "intervalo (min)", "almoco"),
+}
+COLUNAS_MOVIMENTO = {
+    "data": ("data", "dia"), "unidade": COLUNAS_PESSOAS["unidade"],
+    "quantidade": ("quantidade", "qtd", "qtde", "movimento", "pedidos", "atendimentos", "clientes", "consultas", "vendas", "total"),
+    "valor": ("valor", "faturamento", "receita", "valor total"),
+}
+
+COLUNAS_UNIDADES = {
+    "unidade": ("unidade", "loja", "filial", "nome fantasia", "fantasia", "local", "posto", "estabelecimento", "nome"),
+    "codigo": ("codigo", "cod", "id", "id da loja", "codigo da loja", "codigo da filial", "numero"),
+    "razao_social": ("razao social", "razao_social", "razao", "empresa"), "cnpj": ("cnpj", "cnpj da filial", "cpf/cnpj"),
+    "cidade": ("cidade", "municipio", "cidade/uf", "localidade"),
+}
+
+
+def ler_planilha(conteudo, arquivo, campos, obrigatorios, mapa=None):
+    """Lê .xlsx ou .csv: {colunas: [{chave, nome, exemplo}], mapa, faltam, linhas: [(nº, {campo: valor})]}.
+
+    `campos`: um dos COLUNAS_*. `mapa` {campo: chave da coluna, "=valor" igual para todas as linhas, ou ""}: o que a pessoa
+    escolheu na tela; sem ele, as colunas são reconhecidas pelo nome.
+    """
     if arquivo.lower().endswith(".xlsx"):
         import openpyxl
         try:
             brutas = list(openpyxl.load_workbook(io.BytesIO(conteudo), data_only=True, read_only=True).worksheets[0].iter_rows(values_only=True))
         except Exception:
-            raise ValueError("O arquivo não é uma planilha .xlsx válida.")
+            raise ValueError("O arquivo não é uma planilha .xlsx válida. Se ele tem senha, salve uma cópia sem senha.")
+    elif arquivo.lower().endswith(".xls"):
+        raise ValueError("Formato antigo do Excel (.xls). Abra o arquivo e salve como .xlsx ou .csv.")
     else:
         try:
             texto = conteudo.decode("utf-8-sig")
         except UnicodeDecodeError:
             texto = conteudo.decode("cp1252", "replace")  # CSV salvo pelo Excel no Windows
-        cabecalho = texto.split("\n", 1)[0]
-        brutas = list(csv.reader(io.StringIO(texto), delimiter=";" if ";" in cabecalho else ","))
-    colunas = [normaliza(c or "") for c in brutas[0]] if brutas else []
-    if faltam := [c for c in obrigatorias if c not in colunas]:
-        raise ValueError(f"Faltam as colunas: {', '.join(faltam)}.")
-    linhas = [(n, dict(zip(colunas, r))) for n, r in enumerate(brutas[1:], 2) if any(v not in (None, "") for v in r)]
-    if not linhas:
+        primeira = next((x for x in texto.split("\n") if x.strip()), "")
+        brutas = list(csv.reader(io.StringIO(texto), delimiter=max(";\t,", key=primeira.count)))
+    # Relatório exportado costuma ter título antes do cabeçalho: usa a primeira linha com 2 nomes de coluna conhecidos.
+    conhecidos = {a for v in campos.values() for a in v}
+    topo = next((i for i, r in enumerate(brutas[:15]) if sum(normaliza(c or "") in conhecidos for c in r) >= 2), 0)
+    cab = [_texto(c) or f"Coluna {i + 1}" for i, c in enumerate(brutas[topo])] if brutas else []
+    chaves = [normaliza(c) for c in cab]
+    corpo = [(n, r) for n, r in enumerate(brutas[topo + 1:], topo + 2) if any(v not in (None, "") for v in r)]
+    if not corpo:
         raise ValueError("A planilha não tem nenhuma linha preenchida.")
-    return linhas
+    if mapa is None:
+        mapa = {}
+        for campo, nomes in campos.items():
+            mapa[campo] = next((a for a in nomes if a in chaves and a not in mapa.values()), "")
+    else:
+        mapa = {c: (v if (v := str(mapa.get(c) or "")).startswith("=") or v in chaves else "") for c in campos}
+    colunas = [{"chave": k, "nome": c, "exemplo": next((_texto(r[i]) for _, r in corpo[:20] if i < len(r) and _texto(r[i])), "")}
+               for i, (k, c) in enumerate(zip(chaves, cab))]
+    linhas = []
+    for n, r in corpo:
+        celulas = dict(zip(chaves, r))
+        linhas.append((n, {c: v[1:] if v.startswith("=") else celulas.get(v) if v else None for c, v in mapa.items()}))
+    return {"colunas": colunas, "mapa": mapa, "faltam": [c for c in obrigatorios if mapa[c] in ("", "=")], "linhas": linhas}
+
+
+def _conferido(lido, prontas, erros, amostra, **mais):
+    return {**{k: lido[k] for k in ("colunas", "mapa", "faltam")}, "total": len(lido["linhas"]), "prontas": prontas,
+            "erros": [{"linha": n, "texto": e} for n, e in erros[:200]], "n_erros": len(erros), "amostra": amostra, **mais}
+
+
+def _recusar(lido, erros):
+    if lido["faltam"]:
+        raise ValueError(f"Faltam as colunas: {', '.join(lido['faltam'])}.")
+    if erros:
+        textos = [f"linha {n}: {e}" if n else e for n, e in erros]
+        raise ValueError("Nada foi importado. " + "; ".join(textos[:5]) + (f"; e mais {len(textos) - 5}" if len(textos) > 5 else "") + ".")
 
 
 def _texto(v):
@@ -444,68 +759,183 @@ def _registrar_unidades(con, nomes):
     con.executemany("insert or ignore into unidade (nome) values (?)", [(n,) for n in sorted(nomes)])
 
 
-def importar_pessoas(conteudo, arquivo):
-    """Substitui o cadastro pela planilha: quem não está nela sai das escalas novas.
+def _ler_pessoa(r, ident=None):
+    """Confere os campos de uma pessoa (linha da planilha ou formulário da tela): (linha do cadastro, linha do turno ou None)."""
+    nome, unidade, setor, turno = (_texto(r.get(c)) for c in ("nome", "unidade", "setor", "turno"))
+    if not nome or not unidade:
+        raise ValueError("preencha nome e unidade")
+    admissao, sexo = _data(r.get("admissao")), _texto(r.get("sexo")).upper()[:1]
+    if sexo not in ("", "F", "M"):
+        raise ValueError("sexo deve ser F, M ou vazio")
+    intervalo, linha_turno = _numero(r.get("intervalo")), None
+    intervalo = 60 if intervalo is None else int(intervalo)
+    if turno:
+        e = ler_escala(turno, regras(unidade))
+        turno = turno if intervalo == 60 else f"{turno} ({intervalo} min)"
+        linha_turno = (turno, turno, json.dumps(e["dias"]), intervalo, int(e["ciclico"]), e["regime"], json.dumps(e["rodizio"]) if e["rodizio"] else None)
+    ident = ident or _texto(r.get("matricula")) or f"{normaliza(nome)}|{admissao or ''}"
+    return (ident, nome, unidade, None, _texto(r.get("cargo")) or None, setor or None, sexo or None, turno or None,
+            admissao, None, "planilha", dt.datetime.now().isoformat(timespec="seconds")), linha_turno
 
-    Colunas: nome, unidade, setor, turno; opcionais: matricula, cargo, sexo (F/M), admissao, intervalo (minutos, padrão 60).
+
+def _gravar_pessoas(con, pessoas, turnos_novos):
+    con.executemany("insert or replace into turno values (?,?,?,?,?,?,?)", turnos_novos)
+    con.executemany("insert or replace into colaborador values (?,?,?,?,?,?,?,?,?,?,?,?)", pessoas)
+    _registrar_unidades(con, {p[2] for p in pessoas})
+
+
+def importar_pessoas(conteudo, arquivo, mapa=None, modo="substituir", conferir=False):
+    """Colunas: nome, unidade, setor, turno; opcionais: matricula, cargo, sexo (F/M), admissao, intervalo (minutos, padrão 60).
     turno: dias e horário, ex.: "Seg-sex 08:00-17:00, sáb 08:00-12:00". Com os 7 dias, o sistema escolhe as folgas.
-    Tudo é conferido antes de gravar: com erro, o cadastro anterior fica como estava.
+    Com tipo de escala: "12x36 07:00-19:00", "4x3 08:00-18:00", "4x2 08:00-16:20" (ver tipo_escala).
+    Com rodízio de horário: "Seg-dom 06:00-14:00 > 14:00-22:00 a cada 2 semanas".
+
+    modo "substituir": quem não está na planilha sai das escalas novas; "atualizar": só inclui e corrige quem está nela.
+    `conferir`: não grava, só diz o que aconteceria. Com qualquer erro nada é gravado.
     """
+    lido = ler_planilha(conteudo, arquivo, COLUNAS_PESSOAS, ("nome", "unidade", "setor", "turno"), mapa)
     pessoas, turnos_novos, erros = {}, {}, []
-    for n, r in ler_planilha(conteudo, arquivo, ("nome", "unidade", "setor", "turno")):
+    for n, r in ([] if lido["faltam"] else lido["linhas"]):
         try:
-            nome, unidade, setor, turno = (_texto(r[c]) for c in ("nome", "unidade", "setor", "turno"))
-            if not nome or not unidade:
-                raise ValueError("preencha nome e unidade")
-            admissao, sexo = _data(r.get("admissao")), _texto(r.get("sexo")).upper()[:1]
-            if sexo not in ("", "F", "M"):
-                raise ValueError("sexo deve ser F, M ou vazio")
-            intervalo = _numero(r.get("intervalo"))
-            intervalo = 60 if intervalo is None else int(intervalo)
-            if turno:
-                dias = ler_turno(turno)
-                if not dias:
-                    raise ValueError(f"turno não reconhecido: {turno} (exemplo: Seg-sex 08:00-17:00)")
-                turno = turno if intervalo == 60 else f"{turno} ({intervalo} min)"
-                turnos_novos[turno] = (turno, turno, json.dumps(dias), intervalo, int(len(dias) == 7))
-            ident = _texto(r.get("matricula")) or f"{normaliza(nome)}|{admissao or ''}"
-            if ident in pessoas:
-                raise ValueError(f"{nome} está repetido: use a coluna matricula para diferenciar")
-            pessoas[ident] = (ident, nome, unidade, None, _texto(r.get("cargo")) or None, setor or None, sexo or None, turno or None,
-                              admissao, None, "planilha", dt.datetime.now().isoformat(timespec="seconds"))
+            p, t = _ler_pessoa(r)
+            if p[0] in pessoas:
+                raise ValueError(f"{p[1]} está repetido: use a coluna matricula para diferenciar")
+            pessoas[p[0]] = p
+            if t:
+                turnos_novos[t[0]] = t
         except ValueError as e:
-            erros.append(f"linha {n}: {e}")
-    if erros:
-        raise ValueError("Nada foi importado. " + "; ".join(erros[:5]) + (f"; e mais {len(erros) - 5}" if len(erros) > 5 else "") + ".")
+            erros.append((n, str(e)))
+    if conferir:
+        antes = {c["id"]: c["nome"] for c in colaboradores()}
+        amostra = [{"nome": p[1], "unidade": p[2], "setor": p[5], "turno": p[7]} for p in list(pessoas.values())[:5]]
+        return _conferido(lido, len(pessoas), erros, amostra, novos=len(set(pessoas) - set(antes)),
+                          saem=[] if modo == "atualizar" or lido["faltam"] else sorted(antes[i] for i in set(antes) - set(pessoas)))
+    _recusar(lido, erros)
+    if config("exemplo"):
+        limpar_exemplo()
     with conectar() as con:
-        con.execute("delete from colaborador")
-        con.executemany("insert or replace into turno values (?,?,?,?,?)", turnos_novos.values())
-        con.executemany("insert into colaborador values (?,?,?,?,?,?,?,?,?,?,?,?)", pessoas.values())
-        _registrar_unidades(con, {p[2] for p in pessoas.values()})
+        if modo != "atualizar":
+            con.execute("delete from colaborador")
+        _gravar_pessoas(con, list(pessoas.values()), turnos_novos.values())
     return len(pessoas)
 
 
-def importar_movimento(conteudo, arquivo):
+def adicionar_pessoa(campos):
+    p, t = _ler_pessoa(campos)
+    if any(c["id"] == p[0] for c in colaboradores()):
+        raise ValueError(f"{p[1]} já está na equipe. Se for outra pessoa, informe a matrícula.")
+    with conectar() as con:
+        _gravar_pessoas(con, [p], [t] if t else [])
+    return p[0]
+
+
+def alterar_pessoas(ids, campos, dividir=False):
+    """Muda os campos informados em uma ou várias pessoas. Os outros ficam como estão.
+    `dividir`: no rodízio de horário, separa cada setor em turmas, para sempre haver gente em todos os horários."""
+    giros, contagem = turmas(campos.get("turno") or "") if dividir else [], collections.Counter()
+    atuais, tur, gravar = {c["id"]: c for c in colaboradores()}, turnos(), []
+    for i in ids:
+        if i not in atuais:
+            raise ValueError("Pessoa não encontrada na equipe.")
+        c = atuais[i]
+        t = tur.get(c["turno"])
+        antes = {**c, "turno": re.sub(r" \(\d+ min\)$", "", c["turno"]) if t else None, "intervalo": t["intervalo_min"] if t else None}
+        novos = {**antes, **campos}
+        if giros:
+            grupo = (novos["unidade"], novos["setor"])
+            novos["turno"] = giros[contagem[grupo] % len(giros)]
+            contagem[grupo] += 1
+        gravar.append(_ler_pessoa(novos, i))
+    with conectar() as con:
+        _gravar_pessoas(con, [p for p, _ in gravar], [t for _, t in gravar if t])
+
+
+def remover_pessoas(ids):
+    """Sai das escalas novas; as escalas já salvas continuam com a pessoa."""
+    with conectar() as con:
+        con.executemany("update colaborador set demissao=? where id=?", [(dt.date.today().isoformat(), i) for i in ids])
+
+
+def renomear_setor(de, para):
+    """Troca o nome do setor nas pessoas, nos mínimos e na produtividade. Se o novo nome já existe, junta os dois."""
+    de, para = _texto(de), _texto(para)
+    if not para or de == para:
+        raise ValueError("Escreva um nome novo para o setor.")
+    with conectar() as con:
+        if not con.execute("update colaborador set setor=? where setor=?", (para, de)).rowcount:
+            raise ValueError(f"Setor não encontrado: {de}.")
+        for r in con.execute("select chave, valor from config where chave in ('minimo_geral', 'produtividade') "
+                             "or chave like 'minimo:%' or chave like 'minimo_turno:%' or chave like 'produtividade:%'").fetchall():
+            v = json.loads(r["valor"])
+            if de in v:
+                antigo = v.pop(de)
+                v.setdefault(para, antigo)
+                con.execute("update config set valor=? where chave=?", (json.dumps(v, ensure_ascii=False), r["chave"]))
+
+
+def limpar_exemplo():
+    """Apaga a empresa de exemplo (só quando os dados de agora são ela). Regras, personalização e usuários ficam."""
+    if not config("exemplo"):
+        raise ValueError("Os dados atuais não são de exemplo.")
+    with conectar() as con:
+        for t in ("colaborador", "unidade", "turno", "movimento", "indisponibilidade", "simulacao"):
+            con.execute(f"delete from {t}")
+        con.execute("delete from config where chave in ('exemplo', 'minimo_geral', 'produtividade', 'expediente', 'modelos_folga', 'turnos_dia') "
+                    "or chave like 'minimo:%' or chave like 'minimo_turno:%' or chave like 'turnos_dia:%' or chave like 'produtividade:%' or chave like 'regras:%' or chave like 'folga_fixa:%'")
+
+
+def importar_movimento(conteudo, arquivo, mapa=None, conferir=False):
     """Movimento por dia: data, unidade, quantidade e, opcional, valor (R$). Datas já importadas são substituídas."""
+    lido = ler_planilha(conteudo, arquivo, COLUNAS_MOVIMENTO, ("data", "unidade", "quantidade"), mapa)
     dias, erros = {}, []
-    for n, r in ler_planilha(conteudo, arquivo, ("data", "unidade", "quantidade")):
+    for n, r in ([] if lido["faltam"] else lido["linhas"]):
         try:
-            data, unidade, qtd = _data(r["data"]), _texto(r["unidade"]), _numero(r["quantidade"])
+            data, unidade, qtd, valor = _data(r["data"]), _texto(r["unidade"]), _numero(r["quantidade"]), _numero(r["valor"])
             if not data or not unidade or qtd is None:
                 raise ValueError("preencha data, unidade e quantidade")
             antes = dias.get((data, unidade), (0, None))  # várias linhas no mesmo dia (ex.: por canal) são somadas
-            valor = _numero(r.get("valor"))
             dias[data, unidade] = (antes[0] + qtd, antes[1] if valor is None else (antes[1] or 0) + valor)
         except ValueError as e:
-            erros.append(f"linha {n}: {e}")
+            erros.append((n, str(e)))
     existentes = {u["nome"] for u in unidades()}
     if fora := sorted({u for _, u in dias} - existentes):
-        erros.append(f"unidade fora do cadastro: {', '.join(fora[:5])} (importe as pessoas primeiro)")
-    if erros:
-        raise ValueError("Nada foi importado. " + "; ".join(erros[:5]) + (f"; e mais {len(erros) - 5}" if len(erros) > 5 else "") + ".")
+        erros.append((None, f"unidade fora do cadastro: {', '.join(fora[:5])} (importe as pessoas primeiro)"))
+    if config("exemplo"):
+        erros.append((None, "apague os dados de exemplo antes de importar os seus"))
+    if conferir:
+        amostra = [{"data": d, "unidade": u, "quantidade": q, "valor": v} for (d, u), (q, v) in list(dias.items())[:5]]
+        return _conferido(lido, len(dias), erros, amostra, inicio=min((d for d, _ in dias), default=None), fim=max((d for d, _ in dias), default=None))
+    _recusar(lido, erros)
     with conectar() as con:
         con.executemany("insert or replace into movimento values (?,?,?,?)", [(d, u, q, v) for (d, u), (q, v) in dias.items()])
     return len(dias)
+
+
+def importar_unidades(conteudo, arquivo, mapa=None, conferir=False):
+    """Identificação das unidades que já existem: código, razão social, CNPJ e cidade. Célula vazia não apaga o que já havia."""
+    lido = ler_planilha(conteudo, arquivo, COLUNAS_UNIDADES, ("unidade",), mapa)
+    atuais = {normaliza(u["nome"]): u for u in unidades()}
+    novas, erros = {}, []
+    for n, r in ([] if lido["faltam"] else lido["linhas"]):
+        try:
+            nome = _texto(r["unidade"])
+            if not (u := atuais.get(normaliza(nome))):
+                raise ValueError(f"unidade fora do cadastro: {nome or '(vazio)'} (use o mesmo nome que está nas pessoas)")
+            if u["nome"] in novas:
+                raise ValueError(f"{u['nome']} está repetida")
+            novas[u["nome"]] = {k: v for k, v in _dados_unidade(r).items() if v}
+        except ValueError as e:
+            erros.append((n, str(e)))
+    if rep := _codigos_repetidos({u["nome"]: novas.get(u["nome"], {}).get("codigo") or u["codigo"] for u in atuais.values()}):
+        erros.append((None, rep))
+    if conferir:
+        return _conferido(lido, len(novas), erros, [{"unidade": n, **{k: d.get(k) for k in DADOS_UNIDADE}} for n, d in list(novas.items())[:5]])
+    _recusar(lido, erros)
+    with conectar() as con:
+        for nome, d in novas.items():
+            if d:
+                con.execute(f"update unidade set {', '.join(f'{k}=?' for k in d)} where nome=?", [*d.values(), nome])
+    return len(novas)
 
 
 def movimento():
@@ -552,10 +982,10 @@ def listar_indisponibilidades(unidade=None, desde=None):
 
 
 def adicionar_indisponibilidade(colaborador, inicio, fim, tipo, por=None):
-    inicio, fim = str(dt.date.fromisoformat(str(inicio))), str(dt.date.fromisoformat(str(fim)))
+    inicio, fim = str(dia(inicio)), str(dia(fim))
     if fim < inicio:
         raise ValueError("O fim vem antes do início.")
-    if tipo not in TIPOS_MANUAIS:
+    if tipo not in tipos_ausencia():
         raise ValueError(f"Tipo inválido: {tipo}.")
     with conectar() as con:
         if not con.execute("select 1 from colaborador where id=?", (colaborador,)).fetchone():
@@ -572,12 +1002,8 @@ def remover_indisponibilidade(ident):
 
 def situacao_cadastro():
     with conectar() as con:
-        r = con.execute("select fonte, max(atualizado_em) quando, count(*) n from colaborador group by fonte "
-                        "order by quando desc").fetchone()
-    if not r:
-        return {"fonte": None, "atualizado_em": None, "dias": None, "colaboradores": 0}
-    dias = (dt.datetime.now() - dt.datetime.fromisoformat(r["quando"])).days
-    return {"fonte": r["fonte"], "atualizado_em": r["quando"], "dias": dias, "colaboradores": r["n"]}
+        quando, n = con.execute(f"select max(atualizado_em), count(*) from colaborador where {ATIVO}").fetchone()
+    return {"atualizado_em": quando, "colaboradores": n}
 
 
 # ------------------------------------------------------------------ simulações (nunca tocam o cadastro)
@@ -655,7 +1081,10 @@ def importar_escala_xlsx(arquivo, nome="Escala do DP (planilha)", por=None):
     marcada como base do mês, para emendar o mês seguinte. O cadastro não muda.
     Devolve {unidade: pessoas casadas} e os nomes que não existem no cadastro."""
     import openpyxl
-    wb = openpyxl.load_workbook(arquivo, data_only=True, read_only=True)
+    try:
+        wb = openpyxl.load_workbook(arquivo, data_only=True, read_only=True)
+    except Exception:  # zip que não é planilha, arquivo cortado, senha: cada um dá um erro diferente
+        raise ValueError("O arquivo não é uma planilha .xlsx válida. Se ele tem senha, salve uma cópia sem senha.") from None
     for ws in wb.worksheets:
         linhas = list(ws.iter_rows(values_only=True))
         cab = next((i for i, r in enumerate(linhas) if r and str(r[0]).strip() == "Colaborador"

@@ -4,24 +4,32 @@ Monta a escala de uma unidade num mês juntando cadastro, previsão de movimento
 Cenários (contratações, remanejamentos, mínimos, edições) só existem na simulação: o cadastro não muda.
 """
 import datetime as dt
+import json
 import math
+import uuid
 from collections import Counter
 from functools import lru_cache
 from statistics import median
+from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException, Request, Response, UploadFile
+from fastapi import FastAPI, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
 import acesso
 import cadastro
+import demo
+import erros
 import escala
 import previsao
 import rotina
 
 app = FastAPI(title="Quadraturno")
 app.middleware("http")(acesso.checar)   # toda rota /api exige login; papéis em acesso.py
+erros.instalar(app)
 app.include_router(acesso.router)
 rotina.iniciar()   # só liga com ROTINA_DIARIA=1 (no servidor)
+Ano, Mes = Annotated[int, Field(ge=2000, le=2100)], Annotated[int, Field(ge=1, le=12)]
+LIMITE_ARQUIVO = 10 * 1024 * 1024
 FERIADO_LEGAL = ("feriado_nacional", "feriado_estadual", "feriado_municipal")
 
 
@@ -31,24 +39,26 @@ def _versao():
     return os.path.getmtime(cadastro.DB)
 
 
-@lru_cache(maxsize=4)
-def _base(versao):
-    cal = previsao.calendario()
-    return previsao.diario(cadastro.movimento(), cal), cal
+@lru_cache(maxsize=32)
+def _base(versao, unidade):
+    # Feriado municipal vale só nas unidades marcadas: cada unidade tem o próprio calendário.
+    cal = previsao.calendario([d for d in cadastro.datas() if not unidade or not d["unidades"] or unidade in d["unidades"]])
+    return previsao.diario([x for x in cadastro.movimento() if unidade in (None, x[1])], cal), cal
 
 
-@lru_cache(maxsize=8)
-def _prev(versao, ano):
-    dia, cal = _base(versao)
+@lru_cache(maxsize=32)
+def _prev(versao, ano, unidade):
+    dia, cal = _base(versao, unidade)
     return previsao.prever(dia, cal, ano)
 
 
-def base():
-    return _base(_versao())
+def base(unidade=None):
+    """(movimento por dia, calendário) da unidade ou, sem ela, de todas."""
+    return _base(_versao(), unidade)
 
 
-def prev(ano):
-    return _prev(_versao(), ano)
+def prev(ano, unidade):
+    return _prev(_versao(), ano, unidade)
 
 
 def achar_unidade(nome):
@@ -60,7 +70,7 @@ def achar_unidade(nome):
 
 def loja_da_demanda(u):
     """(unidade que dá o movimento, fator, aviso). Sem movimento próprio, usa a unidade de referência."""
-    if u["tipo"] != "loja":
+    if u["tipo"] != "loja" or not cadastro.aparencia()["usa_movimento"]:
         return None, 1.0, None
     if u["tem_movimento"]:
         return u["nome"], 1.0, None
@@ -74,10 +84,10 @@ def loja_da_demanda(u):
 
 def fechamentos(u, dias):
     """Dias em que a unidade não tem expediente: o marcado no simulador ou, sem marcação, o calendário."""
-    _, cal = base()
-    fecha = set(cal.loc[cal.loja_fecha == 1, "data"].dt.date)
+    _, cal = base(u["nome"])
+    fecha = dict(zip(cal.data.dt.date, cal.loja_fecha))
     marcado = cadastro.config("expediente", {})
-    return {d for d in dias if (u["nome"] in marcado[d.isoformat()] if d.isoformat() in marcado else d in fecha and u["tipo"] == "loja")}
+    return {d for d in dias if (u["nome"] in marcado[d.isoformat()] if d.isoformat() in marcado else fecha.get(d) == 2 or fecha.get(d) == 1 and u["tipo"] == "loja")}
 
 
 def demanda(u, dias):
@@ -87,7 +97,7 @@ def demanda(u, dias):
         return None, aviso
     anos = sorted({d.year for d in dias})
     import pandas as pd
-    f = pd.concat([prev(a) for a in anos])
+    f = pd.concat([prev(a, loja) for a in anos])
     f = f[f.loja == loja].set_index(f[f.loja == loja].data.dt.date)
     f["pedidos"] = (f.pedidos * fator).round()
     fechados = fechamentos(u, dias)
@@ -135,6 +145,7 @@ class Cenario(BaseModel):
     minimos: dict[str, int] = {}
     indisponiveis: list[dict] = []     # [{colaborador, inicio, fim, tipo?}]
     travados: dict[str, dict[str, str]] = {}  # {pid: {data: estado}} edições feitas na grade
+    antes: dict[str, dict[str, dict[str, str]]] = {}  # {pid: {data: {de, em}}} o que havia antes de cada edição, para desfazer
     escala_12x36: Escala12x36 | None = None
     origem: dict | None = None         # réplica: {unidade, nome, ano, mes} do cenário salvo de onde veio
     jornada_40: bool = False           # montar já com 40h/8h, antes de 16/12/2027
@@ -143,15 +154,15 @@ class Cenario(BaseModel):
 
 class Pedido(BaseModel):
     unidade: str
-    ano: int
-    mes: int
+    ano: Ano
+    mes: Mes
     cenario: Cenario = Cenario()
     celulas: dict[str, dict[str, str]] | None = None  # para validar uma escala editada
     registrar: bool = False  # o usuário mandou gerar: entra na auditoria (abrir a tela também gera, e não entra)
 
 
 def _dias_entre(ini, fim):
-    ini, fim = dt.date.fromisoformat(ini[:10]), dt.date.fromisoformat(fim[:10])
+    ini, fim = cadastro.dia(ini), cadastro.dia(fim)
     return {ini + dt.timedelta(days=k) for k in range((fim - ini).days + 1)}
 
 
@@ -161,13 +172,14 @@ def montar(ped: Pedido):
     dias = escala.horizonte(ped.ano, ped.mes)
     mes_dias = [d for d in dias if d.month == ped.mes]
     tur = cadastro.turnos()
-    avisos = []
+    avisos = []  # `tipo` liga ao botão que resolve (SOLUCAO, em web/src/lib/regras.ts)
+    avisar = lambda tipo, texto: avisos.append({"tipo": tipo, "texto": texto})
 
     # Demanda e calendário
     f, aviso = demanda(u, dias)
     if aviso:
-        avisos.append(aviso)
-    _, cal = base()
+        avisar("sem movimento", aviso)
+    _, cal = base(u["nome"])
     cal = cal.set_index(cal.data.dt.date)
     info = {}
     val = lambda x: None if x is None or x != x else float(x)  # NaN (dia sem previsão) vira None
@@ -188,16 +200,18 @@ def montar(ped: Pedido):
     folga_fixa = cadastro.config(f"folga_fixa:{u['nome']}", [])
     modelo = cadastro.modelo_folga(u["nome"])
 
+    regras = cadastro.regras(u["nome"])
+
     def pessoa(c, origem):
-        t = tur[c["turno"]]
-        t = cadastro.aplicar_folga_fixa({"dias": t["dias"], "ciclico": bool(t["ciclico"])}, folga_fixa) | {"nome": t["nome"], "intervalo_min": t["intervalo_min"]}
+        t = {**{k: tur[c["turno"]][k] for k in ("nome", "dias", "intervalo_min", "regime", "rodizio")}, "ciclico": bool(tur[c["turno"]]["ciclico"])}
+        t = cadastro.aplicar_folga_fixa(t, folga_fixa, cadastro.folgas_da_semana(t, regras))
         return {"id": c["id"], "nome": c["nome"], "setor": c["setor"], "sexo": c.get("sexo"), "cargo": c.get("cargo"),
                 "turno": t, "origem": origem, "fora": {}, "sem_folga": cadastro.sem_folga(modelo, c.get("sexo"))}
 
     equipe = cadastro.colaboradores(u["nome"])
     pessoas = [pessoa(c, "cadastro") for c in equipe if c["turno"] in tur]
     if len(pessoas) < len(equipe):
-        avisos.append(f"{len(equipe) - len(pessoas)} pessoa(s) sem turno no cadastro ficaram fora da escala.")
+        avisar("sem turno", f"{len(equipe) - len(pessoas)} pessoa(s) sem turno no cadastro ficaram fora da escala.")
     todos = {c["id"]: c for c in cadastro.colaboradores() if c["turno"] in tur}
     for r in cen.remanejamentos:
         periodo = _dias_entre(r["inicio"], r["fim"])
@@ -230,22 +244,22 @@ def montar(ped: Pedido):
             p.setdefault("pedidos", set()).update(d for d in dias if d in _dias_entre(x["inicio"], x["fim"]))
     sem_sexo = sum(not p["sexo"] for p in pessoas)
     if sem_sexo:
-        avisos.append(f"{sem_sexo} pessoa(s) sem sexo no cadastro: recebem a regra de domingo das mulheres (a cada 2 semanas).")
+        avisar("sem sexo", f"{sem_sexo} pessoa(s) sem sexo no cadastro: recebem a regra de domingo das mulheres (a cada 2 semanas).")
 
     # Mínimo e necessidade
     minimo = {**cadastro.minimos(u["nome"]), **cen.minimos}
     minimo = {s: n for s, n in minimo.items() if any(p["setor"] == s for p in pessoas) or any(cadastro._semana(n))}
+    partes = [{**t, "minimo": cadastro.minimos(u["nome"], t["id"])} for t in cadastro.turnos_dia(u["nome"])]
     prod, _, _ = produtividade(u["nome"])
-    regras = cadastro.regras(u["nome"])
     margem = 1 + regras["margem_demanda"] / 100
     necessidade = {}
     if f is not None:
         for setor, por_pessoa in prod.items():
             necessidade[setor] = {d: math.ceil(round((info[d]["pedidos"] or 0) * margem / por_pessoa, 6)) for d in dias}
 
-    sem_meta = sorted({p["setor"] for p in pessoas if not any(cadastro._semana(minimo.get(p["setor"], 0))) and not any(necessidade.get(p["setor"], {}).values())})
+    sem_meta = sorted({p["setor"] for p in pessoas if not any(any(cadastro._semana(x.get(p["setor"], 0))) for x in (minimo, *(t["minimo"] for t in partes))) and not any(necessidade.get(p["setor"], {}).values())})
     if sem_meta:
-        avisos.append(f"Sem mínimo de pessoas: {', '.join(sem_meta)}. A escala cumpre a lei e espalha as folgas, mas não sabe quanta gente é preciso. Defina em Configurações → Mínimo de pessoas.")
+        avisar("sem mínimo", f"Sem mínimo de pessoas: {', '.join(sem_meta)}. A escala cumpre a lei e espalha as folgas, mas não sabe quanta gente é preciso.")
 
     # Continuidade com a escala base do mês anterior
     ant = (ped.ano, ped.mes - 1) if ped.mes > 1 else (ped.ano - 1, 12)
@@ -262,7 +276,11 @@ def montar(ped: Pedido):
                 elif d in info:
                     fixos[pid, d] = e
     else:
-        avisos.append("Sem escala base do mês anterior: a emenda entre os meses (dias seguidos e domingos) não foi conferida.")
+        comeco = "Falta a escala do mês anterior: os dias seguidos e os domingos contam só a partir deste mês. Para contar desde antes, "
+        if dt.date(*ant, 1) > dt.date.today():  # mês que ainda se monta aqui
+            avisar("aprovar mês anterior", comeco + "aprove primeiro a escala do mês anterior.")
+        else:
+            avisar("mês anterior", comeco + "envie a escala que você usou nele.")
     # 12x36 do cenário: troca o turno dessas pessoas (o cadastro real não muda)
     x = cen.escala_12x36
     base_12x36 = set((((b["dados"].get("cenario") or {}).get("escala_12x36") or {}).get("pessoas") or []) if b else [])
@@ -272,33 +290,36 @@ def montar(ped: Pedido):
         p["turno"] = {"nome": f"12x36 {x.entrada}–{saida}", "dias": {str(d): [x.entrada, saida] for d in range(7)},
                       "intervalo_min": x.intervalo_min, "ciclico": False, "regime": "12x36"}
         p["sem_folga"] = set()
-        plantoes = [iso for iso, e in b["dados"]["celulas"].get(p["id"], {}).items() if e == "T" and int(iso[5:7]) == ant[1]] if p["id"] in base_12x36 else []
-        if plantoes:
-            p["ancora_12x36"] = dt.date.fromisoformat(max(plantoes))
-    if no_regime and modelo:
-        avisos.append(f"{len(no_regime)} pessoa(s) em 12x36 folgam dia sim, dia não: o modelo de dias sem folga não vale para elas.")
-    largaram = [p["nome"] for p in pessoas if p["id"] in base_12x36 and p not in no_regime]
+    em_ciclo = [p for p in pessoas if escala.ciclo(p)]
+    for p in em_ciclo:
+        antes = {dt.date.fromisoformat(iso): e for iso, e in (b["dados"]["celulas"].get(p["id"], {}) if b else {}).items() if int(iso[5:7]) == ant[1]}
+        p["ancora"] = escala.continuar_ciclo(p, antes, p["id"] in base_12x36)
+    if em_ciclo and modelo:
+        avisar("modelo de folga", f"{len(em_ciclo)} pessoa(s) em plantão ou rodízio folgam pelo ciclo: o modelo de dias sem folga não vale para elas.")
+    largaram = [p["nome"] for p in pessoas if p["id"] in base_12x36 and p not in em_ciclo]
     if largaram:
-        avisos.append(f"{len(largaram)} pessoa(s) estavam em 12x36 na escala aprovada do mês anterior e aqui estão em 5x2. Para continuar, marque de novo em Cenário → 12x36.")
+        avisar("saiu do 12x36", f"{len(largaram)} pessoa(s) estavam em 12x36 na escala aprovada do mês anterior e aqui não estão. Para continuar, marque de novo em Ajustes do mês → 12x36 ou deixe fixo em Tipos de escala.")
     for pid, cel in cen.travados.items():
         for iso, e in cel.items():
-            fixos[pid, dt.date.fromisoformat(iso)] = e
+            fixos[pid, cadastro.dia(iso)] = e
     if cen.jornada_40 or (regras["jornada_40"] and not cen.jornada_42) or mes_dias[0] >= cadastro.JORNADA_FINAL_DESDE:
         # mês todo na regra final; o mês da virada (dez/2027) troca o limite semanal semana a semana
         regras.update(jornada_final=True, horas_semana_max=regras["horas_semana_max_final"],
                       horas_dia_max=regras["horas_dia_max_final"])
     return dict(u=u, dias=dias, mes_dias=mes_dias, info=info, pessoas=pessoas, minimo=minimo, necessidade=necessidade,
-                historico=historico, fixos=fixos, regras=regras, avisos=avisos, modelo_folga=modelo)
+                historico=historico, fixos=fixos, regras=regras, partes=partes, avisos=avisos, modelo_folga=modelo)
 
 
 def resposta(m, celulas, status="editada", mensagem=""):
     v = escala.validar(m["pessoas"], m["dias"], m["mes_dias"], celulas, m["info"], m["necessidade"], m["minimo"],
-                       m["regras"], m["historico"])
+                       m["regras"], m["historico"], m["partes"])
     iso = lambda d: d.isoformat()
     return {
         "unidade": m["u"], "status": status, "mensagem": mensagem, "avisos": m["avisos"], "regras": m["regras"],
         "dias": [{"data": iso(d), "no_mes": d in set(m["mes_dias"]), **m["info"][d]} for d in m["dias"]],
-        "pessoas": [{k: v for k, v in p.items() if k not in ("fora", "pedidos", "sem_folga", "ancora_12x36")} for p in m["pessoas"]],
+        "pessoas": [{k: v for k, v in p.items() if k not in ("fora", "pedidos", "sem_folga", "ancora")}
+                    | ({"horarios": {iso(d): h for d in m["dias"] if (h := cadastro.horario(p["turno"], d))}} if p["turno"].get("rodizio") else {}) for p in m["pessoas"]],
+        "turnos_dia": m["partes"],
         "celulas": {pid: {iso(d): e for d, e in c.items()} for pid, c in celulas.items()},
         "travados": sorted({pid for pid, _ in m["fixos"]}),
         "minimo": m["minimo"], **v, "deficit": escala.deficit(v),
@@ -311,9 +332,9 @@ def resposta(m, celulas, status="editada", mensagem=""):
 def gerar(ped: Pedido, request: Request):
     m = montar(ped)
     r = escala.gerar(m["pessoas"], m["dias"], m["info"], m["necessidade"], m["minimo"], m["regras"],
-                     m["historico"], m["fixos"])
+                     m["historico"], m["fixos"], m["partes"])
     if r["status"] == "inviavel":
-        sem_trava = escala.gerar(m["pessoas"], m["dias"], m["info"], m["necessidade"], m["minimo"], m["regras"], m["historico"])
+        sem_trava = escala.gerar(m["pessoas"], m["dias"], m["info"], m["necessidade"], m["minimo"], m["regras"], m["historico"], partes=m["partes"])
         if sem_trava["status"] == "inviavel":
             raise HTTPException(422, r["mensagem"])
         r = {**sem_trava, "status": "sem_travas", "mensagem": r["mensagem"] + " A escala abaixo foi gerada sem as travas."}
@@ -338,7 +359,7 @@ def desatualizada(m, cel):
 @app.post("/api/escala/validar")
 def validar(ped: Pedido):
     m = montar(ped)
-    cel = {pid: {dt.date.fromisoformat(k): v for k, v in c.items()} for pid, c in (ped.celulas or {}).items()}
+    cel = {pid: {cadastro.dia(k): v for k, v in c.items()} for pid, c in (ped.celulas or {}).items()}
     mudou = desatualizada(m, cel)
     for p in m["pessoas"]:  # quem entrou no cenário depois da geração começa como trabalhando
         cel.setdefault(p["id"], {})
@@ -383,7 +404,7 @@ def pessoas_previstas(u, ano, mes):
 
 
 @app.get("/api/previsao")
-def previsao_mes(unidade: str, ano: int, mes: int):
+def previsao_mes(unidade: str, ano: Ano, mes: Mes):
     u = achar_unidade(unidade)
     d0 = dt.date(ano, mes, 1)
     dias = [d for d in escala.horizonte(ano, mes) if d.month == mes]
@@ -399,9 +420,9 @@ def previsao_mes(unidade: str, ano: int, mes: int):
 
 
 @app.get("/api/historico")
-def historico(unidade: str, ano: int, mes: int):
+def historico(unidade: str, ano: Ano, mes: Mes):
     u = achar_unidade(unidade)
-    dia, cal = base()
+    dia, cal = base(u["nome"])
     h = dia[(dia.loja == u["nome"]) & (dia.data.dt.year == ano) & (dia.data.dt.month == mes)].merge(cal, on="data", how="left")
     nan = lambda x: None if x != x else x
     return {"unidade": u, "dias": [{"data": r.data.date().isoformat(), "dsem": r.data.dayofweek, "pedidos": nan(r.pedidos),
@@ -412,7 +433,8 @@ def historico(unidade: str, ano: int, mes: int):
 def status():
     dia, _ = base()
     return {"movimento_ate": dia.data.max().date().isoformat() if len(dia) else None, "cadastro": cadastro.situacao_cadastro(),
-            "pendencias": sum(len(p["pessoas"]) for p in cadastro.pendencias())}
+            "pendencias": sum(len(p["pessoas"]) for p in cadastro.pendencias()), "exemplo": bool(cadastro.config("exemplo")),
+            "aparencia": cadastro.aparencia()}
 
 
 @app.get("/api/pendencias")
@@ -432,6 +454,10 @@ class Unidade(BaseModel):
     fator_referencia: float | None = None
     ativa: bool | None = None
     folga_fixa: list[int] | None = None   # dias da semana de folga para todos (0 = segunda)
+    codigo: str | None = None
+    razao_social: str | None = None
+    cnpj: str | None = None
+    cidade: str | None = None
 
 
 @app.put("/api/unidades/{nome}")
@@ -446,7 +472,9 @@ def editar_unidade(nome: str, u: Unidade):
 @app.get("/api/colaboradores")
 def colaboradores(request: Request, unidade: str | None = None):
     u = acesso.usuario(request)
-    return [c for c in cadastro.colaboradores(unidade) if u["papel"] != "gestora" or c["unidade"] in u["unidades"]]
+    tur = cadastro.turnos()
+    com_turno = lambda c: {k: (tur.get(c["turno"]) or {}).get(k) for k in ("dias", "ciclico", "intervalo_min", "regime", "rodizio")}
+    return [c | com_turno(c) for c in cadastro.colaboradores(unidade) if u["papel"] != "gestora" or c["unidade"] in u["unidades"]]
 
 
 class Indisponibilidade(BaseModel):
@@ -457,10 +485,12 @@ class Indisponibilidade(BaseModel):
 
 
 @app.get("/api/indisponibilidades")
-def indisponibilidades(unidade: str | None = None):
-    """Férias e afastamentos que ainda não terminaram."""
-    return {"itens": cadastro.listar_indisponibilidades(unidade, dt.date.today() - dt.timedelta(days=31)),
-            "tipos": cadastro.TIPOS_MANUAIS}
+def indisponibilidades(request: Request, unidade: str | None = None):
+    """Férias e afastamentos que ainda não terminaram. Gestor vê só os da equipe dele: atestado é dado de saúde."""
+    u = acesso.usuario(request)
+    itens = cadastro.listar_indisponibilidades(unidade, dt.date.today() - dt.timedelta(days=31))
+    return {"itens": [x for x in itens if u["papel"] != "gestora" or x["unidade"] in u["unidades"]],
+            "tipos": cadastro.tipos_ausencia()}
 
 
 @app.post("/api/indisponibilidades")
@@ -489,32 +519,160 @@ def remover_indisponibilidade(ident: int, request: Request):
     return {"ok": True}
 
 
-@app.post("/api/importar-pessoas")
-async def importar_pessoas(arquivo: UploadFile):
+async def conteudo_de(arquivo: UploadFile):
+    lido = await arquivo.read(LIMITE_ARQUIVO + 1)
+    if len(lido) > LIMITE_ARQUIVO:
+        raise HTTPException(413, "O arquivo passa de 10 MB. Divida em partes menores ou apague as abas que não são usadas.")
+    if not lido:
+        raise HTTPException(400, "O arquivo está vazio.")
+    return lido
+
+
+def _mapa(texto):
+    """O que a pessoa escolheu na tela: {campo: coluna}. Vazio = reconhecer pelo nome."""
     try:
-        return {"importados": cadastro.importar_pessoas(await arquivo.read(), arquivo.filename or "")}
+        m = json.loads(texto) if texto else None
+    except ValueError:
+        m = 0
+    if m is not None and not isinstance(m, dict):
+        raise HTTPException(400, "Escolha de colunas inválida.")
+    return m
+
+
+@app.post("/api/importar-pessoas")
+async def importar_pessoas(arquivo: UploadFile, mapa: str = Form(""), modo: Literal["substituir", "atualizar"] = Form("substituir"), conferir: bool = Form(False)):
+    """`conferir`: devolve o que aconteceria, sem gravar."""
+    try:
+        r = cadastro.importar_pessoas(await conteudo_de(arquivo), arquivo.filename or "", _mapa(mapa), modo, conferir)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    return r if conferir else {"importados": r}
 
 
 @app.post("/api/importar-movimento")
-async def importar_movimento(arquivo: UploadFile):
+async def importar_movimento(arquivo: UploadFile, mapa: str = Form(""), conferir: bool = Form(False)):
     try:
-        return {"importados": cadastro.importar_movimento(await arquivo.read(), arquivo.filename or "")}
+        r = cadastro.importar_movimento(await conteudo_de(arquivo), arquivo.filename or "", _mapa(mapa), conferir)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    return r if conferir else {"importados": r}
+
+
+@app.post("/api/importar-unidades")
+async def importar_unidades(arquivo: UploadFile, mapa: str = Form(""), conferir: bool = Form(False)):
+    try:
+        r = cadastro.importar_unidades(await conteudo_de(arquivo), arquivo.filename or "", _mapa(mapa), conferir)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return r if conferir else {"importados": r}
+
+
+# ------------------------------------------------------------------ equipe na tela
+class CamposPessoa(BaseModel):
+    nome: str | None = None
+    unidade: str | None = None
+    setor: str | None = None
+    turno: str | None = None       # mesmo texto da planilha: "Seg-sex 08:00-17:00"
+    intervalo: int | None = Field(None, ge=0, le=180)
+    cargo: str | None = None
+    sexo: str | None = None
+    matricula: str | None = None
+    admissao: str | None = None
+
+
+class Lote(BaseModel):
+    ids: list[str] = Field(min_length=1)
+    campos: CamposPessoa = CamposPessoa()
+    dividir: bool = False   # rodízio de horário: separa cada setor em turmas
+
+
+class NomeSetor(BaseModel):
+    de: str
+    para: str
+
+
+def tentar(f, *args):
+    try:
+        return f(*args)
+    except ValueError as e:
+        raise HTTPException(400, str(e)[:1].upper() + str(e)[1:])
+
+
+@app.post("/api/pessoas")
+def adicionar_pessoa(p: CamposPessoa):
+    return {"id": tentar(cadastro.adicionar_pessoa, p.model_dump())}
+
+
+@app.put("/api/pessoas")
+def alterar_pessoas(l: Lote):
+    tentar(cadastro.alterar_pessoas, l.ids, l.campos.model_dump(exclude_unset=True), l.dividir)
+    return {"ok": True}
+
+
+@app.post("/api/pessoas/remover")
+def remover_pessoas(l: Lote):
+    cadastro.remover_pessoas(l.ids)
+    return {"ok": True}
+
+
+@app.put("/api/setores")
+def renomear_setor(n: NomeSetor):
+    tentar(cadastro.renomear_setor, n.de, n.para)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ empresa de exemplo e personalização
+@app.post("/api/exemplo")
+def carregar_exemplo():
+    if cadastro.colaboradores() or cadastro.movimento():
+        raise HTTPException(400, "Já existem dados: o exemplo só entra com o sistema vazio.")
+    demo.dados()
+    return {"ok": True}
+
+
+@app.delete("/api/exemplo")
+def apagar_exemplo():
+    tentar(cadastro.limpar_exemplo)
+    return {"ok": True}
+
+
+@app.put("/api/aparencia")
+def salvar_aparencia(novos: dict):
+    tentar(cadastro.salvar_aparencia, novos)
+    return cadastro.aparencia()
+
+
+@app.get("/api/inicio")
+def inicio(request: Request, ano: Ano, mes: Mes):
+    """O que a tela Início precisa: os primeiros passos, a situação de cada unidade no mês e as ausências."""
+    quem = acesso.usuario(request)
+    us = [u for u in cadastro.unidades() if u["ativa"] and (quem["papel"] != "gestora" or u["nome"] in quem["unidades"])]
+    salvas = cadastro.simulacoes()
+    situacao = []
+    for u in us:
+        b = cadastro.escala_base(u["nome"], ano, mes)
+        resumo = (b["dados"].get("resumo") or {}) if b else {}
+        situacao.append({"nome": u["nome"], "pessoas": u["colaboradores"], "erros": resumo.get("erros") or 0,
+                         "faltam": sum(d["dias_abaixo_do_minimo"] for d in (resumo.get("deficit") or {}).values()),
+                         "situacao": "aprovada" if b else "salva" if any((s["unidade"], s["ano"], s["mes"]) == (u["nome"], ano, mes) for s in salvas) else "falta"})
+    dias = [d for d in escala.horizonte(ano, mes) if d.month == mes]
+    nomes = {u["nome"] for u in us}
+    unidade_de = {c["id"]: c["unidade"] for c in cadastro.colaboradores()}
+    contar = lambda xs: len({x["colaborador"] for x in xs if unidade_de.get(x["colaborador"]) in nomes})
+    minimos = any(any(cadastro._semana(v)) for u in us for t in (None, *(x["id"] for x in cadastro.turnos_dia(u["nome"]))) for v in cadastro.minimos(u["nome"], t).values())
+    return {"unidades": situacao, "ausentes": contar(cadastro.indisponibilidades(dias[0], dias[-1])), "pedidos": contar(cadastro.pedidos_folga(dias[0], dias[-1])),
+            "passos": {"pessoas": bool(unidade_de), "minimos": minimos or bool(cadastro.config("produtividade", {})), "escala": bool(salvas),
+                       "aprovada": any(s["base"] for s in salvas)}}
 
 
 @app.post("/api/importar-escala")
 async def importar_escala(arquivo: UploadFile, request: Request):
     """Escala montada pelo DP numa planilha: vira a escala base do mês (referência, não regra)."""
-    import io, zipfile
+    import io
     try:
-        return cadastro.importar_escala_xlsx(io.BytesIO(await arquivo.read()), arquivo.filename.rsplit(".", 1)[0], acesso.usuario(request))
+        return cadastro.importar_escala_xlsx(io.BytesIO(await conteudo_de(arquivo)), (arquivo.filename or "Escala").rsplit(".", 1)[0], acesso.usuario(request))
     except ValueError as e:
         raise HTTPException(400, str(e))
-    except zipfile.BadZipFile:
-        raise HTTPException(400, "O arquivo não é uma planilha .xlsx válida.")
 
 
 @app.get("/api/config")
@@ -528,7 +686,15 @@ def ler_config():
             "produtividade_calculada_loja": calc_loja, "produtividade_geral": cadastro.config("produtividade", {}),
             "produtividade_calculada": calc, "minimos_geral": cadastro.minimos_geral(),
             "minimos_loja": {u["nome"]: cadastro.minimos_loja(u["nome"]) for u in cadastro.unidades()},
+            "turnos_dia_geral": cadastro.turnos_dia(), "turnos_dia_loja": (proprios := {n: t for n in nomes if (t := cadastro.config(f"turnos_dia:{n}"))}),
+            "minimos_turno": {t["id"]: {"geral": cadastro.minimos_geral(t["id"]), "loja": {n: cadastro.minimos_loja(n, t["id"]) for n in nomes}}
+                              for lista in (cadastro.turnos_dia(), *proprios.values()) for t in lista},
             "modelos_folga": cadastro.modelos_folga()}
+
+
+class MinimosTurno(BaseModel):
+    geral: dict[str, list[int]] | None = None
+    loja: dict[str, dict[str, list[int | None]]] | None = None
 
 
 class Config(BaseModel):
@@ -539,6 +705,9 @@ class Config(BaseModel):
     produtividade_loja: dict[str, dict[str, float | None]] | None = None
     minimos_geral: dict[str, list[int]] | None = None                    # {setor: [seg..dom]}
     minimos_loja: dict[str, dict[str, list[int | None]]] | None = None   # {unidade: {setor: [seg..dom, None = geral]}}
+    minimos_turno: dict[str, MinimosTurno] | None = None                         # {id do turno: {geral: {setor: [...]}, loja: {unidade: {...}}}}
+    turnos_dia_geral: list[dict] | None = None                           # [{id, nome, inicio, fim}]
+    turnos_dia_loja: dict[str, list[dict]] | None = None                 # {unidade: [...]}, vazio = volta ao padrão
     modelos_folga: list[dict] | None = None                              # dias sem folga: [{nome, todos, M, F, unidades}]
 
 
@@ -555,27 +724,43 @@ def salvar_config(c: Config):
             cadastro.salvar_produtividade(c.produtividade)
         for un, p in (c.produtividade_loja or {}).items():
             cadastro.salvar_produtividade(p, un)
+        if c.turnos_dia_geral is not None:
+            cadastro.salvar_turnos_dia(c.turnos_dia_geral)
+        for un, t in (c.turnos_dia_loja or {}).items():
+            cadastro.salvar_turnos_dia(t, un)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    if c.minimos_geral is not None:
-        cadastro.salvar_config("minimo_geral", c.minimos_geral)
-    for un, m in (c.minimos_loja or {}).items():
-        # setor sem nenhum dia próprio volta a usar só o geral
-        cadastro.salvar_config(f"minimo:{un}", {s: v for s, v in m.items() if any(x is not None for x in v)})
+    for turno, m in ((None, {"geral": c.minimos_geral, "loja": c.minimos_loja}), *((t, m.model_dump()) for t, m in (c.minimos_turno or {}).items())):
+        if m.get("geral") is not None:
+            cadastro.salvar_minimos(m["geral"], turno=turno)
+        for un, v in (m.get("loja") or {}).items():
+            cadastro.salvar_minimos(v, un, turno)
     return ler_config()
 
 
 @app.get("/api/expediente")
-def ler_expediente(ano: int, mes: int):
-    """Feriados e pontos facultativos do mês, mais as datas marcadas, com as unidades sem expediente em cada uma."""
+def ler_expediente(ano: Ano, mes: Mes | None = None):
+    """Datas do calendário no ano (ou mês), mais as marcadas, com as unidades sem expediente em cada uma."""
+    no_periodo = lambda d: d.year == ano and mes in (None, d.month)
     _, cal = base()
-    doc = cal[(cal.data.dt.year == ano) & (cal.data.dt.month == mes)]
-    no_cal = {r.data.date(): r for r in doc.itertuples() if r.tipo in (*FERIADO_LEGAL, "ponto_facultativo") or r.loja_fecha == 1}
+    no_cal = {r.data.date(): r for r in cal[cal.data.dt.year == ano].itertuples() if no_periodo(r.data)}
     marcados = {dt.date.fromisoformat(x) for x in cadastro.config("expediente", {})}
-    dias = sorted(set(no_cal) | {d for d in marcados if (d.year, d.month) == (ano, mes)})
-    return [{"data": d.isoformat(), "nome": no_cal[d].nome if d in no_cal else None,
+    dias = sorted(set(no_cal) | {d for d in marcados if no_periodo(d)})
+    fechadas = {u["nome"]: fechamentos(u, dias) for u in cadastro.unidades()}
+    return [{"data": d.isoformat(), "nome": no_cal[d].nome if d in no_cal else None, "tipo": no_cal[d].tipo if d in no_cal else None,
              "feriado": d in no_cal and no_cal[d].tipo in FERIADO_LEGAL,
-             "unidades": sorted(cadastro.sem_expediente(d, d in no_cal and no_cal[d].loja_fecha == 1))} for d in dias]
+             "unidades": sorted(n for n, f in fechadas.items() if d in f)} for d in dias]
+
+
+@app.get("/api/datas")
+def ler_datas():
+    return cadastro.datas()
+
+
+@app.put("/api/datas")
+def salvar_datas(lista: list[dict]):
+    tentar(cadastro.salvar_datas, lista)
+    return cadastro.datas()
 
 
 @app.put("/api/expediente")
@@ -590,8 +775,8 @@ def salvar_expediente(dias: dict[str, list[str] | None]):
 class Simulacao(BaseModel):
     nome: str
     unidade: str
-    ano: int
-    mes: int
+    ano: Ano
+    mes: Mes
     cenario: Cenario
     celulas: dict[str, dict[str, str]]
     resumo: dict = {}
@@ -609,7 +794,7 @@ def salvar_simulacao(s: Simulacao, request: Request):
 
 
 @app.get("/api/auditoria")
-def auditoria(unidade: str, ano: int, mes: int):
+def auditoria(unidade: str, ano: Ano, mes: Mes):
     """Quem gerou, salvou, aprovou ou excluiu cada escala do mês. Só leitura: não há rota para apagar."""
     return cadastro.auditoria(unidade, ano, mes)
 
@@ -625,16 +810,29 @@ def ler_simulacao(ident: int, request: Request):
 @app.delete("/api/simulacoes/{ident}")
 def excluir_simulacao(ident: int, request: Request):
     if not cadastro.simulacao(ident):
-        raise HTTPException(404, "Este cenário já foi excluído.")
+        raise HTTPException(404, "Esta escala já foi excluída.")
     cadastro.excluir_simulacao(ident, acesso.usuario(request))
     return {"ok": True}
 
 
 @app.get("/api/escala/aprovada")
-def escala_aprovada(unidade: str, ano: int, mes: int):
+def escala_aprovada(unidade: str, ano: Ano, mes: Mes):
     """Escala aprovada do mês (a simulação marcada como base), sem as células."""
     b = cadastro.escala_base(achar_unidade(unidade)["nome"], ano, mes)
     return {"id": b["id"], "nome": b["nome"], "criada_em": b.get("aprovada_em") or b["criada_em"], "por": b.get("aprovada_por")} if b else None
+
+
+class ErroTela(BaseModel):
+    mensagem: str = Field(max_length=2000)
+    pagina: str = Field(max_length=200)
+
+
+@app.post("/api/erro-tela")
+def erro_tela(e: ErroTela, request: Request):
+    """A tela quebrou no navegador: registra aqui, senão ninguém fica sabendo."""
+    codigo = uuid.uuid4().hex[:6].upper()
+    erros.registrar(codigo, f"TELA {e.pagina!r}", acesso.usuario(request)["id"], texto=repr(e.mensagem))
+    return {"codigo": codigo}
 
 
 class Planilha(BaseModel):
@@ -681,7 +879,7 @@ def exportar_xlsx(p: Planilha):
 @app.post("/api/simulacoes/{ident}/base")
 def marcar_base(ident: int, request: Request):
     if not cadastro.simulacao(ident):
-        raise HTTPException(404, "Este cenário foi excluído.")
+        raise HTTPException(404, "Esta escala foi excluída.")
     cadastro.marcar_base(ident, acesso.usuario(request))
     return {"ok": True}
 

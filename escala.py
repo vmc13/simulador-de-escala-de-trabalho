@@ -5,7 +5,8 @@ Estados de cada pessoa em cada dia:
   X = férias, afastamento ou indisponível · O = em outra unidade (remanejamento) · L = sem expediente
 Os horários vêm do turno e nunca são alterados: o motor só escolhe os dias de folga de quem tem
 turno cíclico. Turnos de dias fixos são apenas validados.
-No 12x36 (turno["regime"] == "12x36") a pessoa trabalha dia sim, dia não: o motor só escolhe em qual dos dois grupos ela fica.
+Tipos de escala em ciclo (turno["regime"]: 12x36, 24x72, 4x2...; ver cadastro.tipo_escala): a pessoa trabalha A dias e folga B, sem
+olhar a semana. O motor só escolhe em que ponto do ciclo ela começa, para as pessoas do setor se revezarem.
 """
 import datetime as dt
 from collections import defaultdict
@@ -14,7 +15,7 @@ from itertools import groupby
 from ortools.sat.python import cp_model
 
 import cadastro
-from cadastro import horas, horas_computadas
+from cadastro import horario, horarios_do_turno, horas, horas_computadas
 
 TRABALHO = {"T", "C"}
 DESCANSO = {"F", "L"}
@@ -46,8 +47,43 @@ def horizonte(ano, mes):
     return [ini + dt.timedelta(days=k) for k in range((fim - ini).days + 1)]
 
 
+def descanso_entre(turno, d):
+    """Horas livres entre a saída do dia `d` e a entrada do dia seguinte; None se o horário não muda (o turno é conferido uma vez só)."""
+    a, b = horario(turno, d), horario(turno, d + dt.timedelta(days=1))
+    if not a or not b or a == b:
+        return None
+    return 24 + (_min(b[0]) - _min(a[0])) / 60 - horas(*a)
+
+
+_min = lambda h: int(h[:2]) * 60 + int(h[3:])
+
+
+def cobre(turno, d, parte):
+    """Em que dias quem começa a trabalhar em `d` cobre a parte do dia (turnos_dia): 0 = no próprio dia, 1 = no seguinte
+    (22h às 6h cobre a madrugada de amanhã), -1 = no anterior. Vale se a pessoa está lá por pelo menos metade do tempo."""
+    h = horario(turno, d)
+    if not h:
+        return []
+    e, dur, ini = _min(h[0]), horas(*h) * 60, _min(parte["inicio"])
+    tam = (_min(parte["fim"]) - ini) % 1440
+    return [k for k in (-1, 0, 1) if min(e + dur, ini + tam + 1440 * k) - max(e, ini + 1440 * k) >= tam / 2]
+
+
+def presentes_na_parte(ps, d, parte, trabalha):
+    """Quantas de `ps` cobrem a parte do dia em `d`. `trabalha(p, dia)` devolve 1/0 (ou uma variável do motor); None = não se
+    sabe (véspera sem histórico), e a pessoa conta como presente para não apontar falta que talvez não exista."""
+    total = 0
+    for p in ps:
+        for k in (-1, 0, 1):
+            dia = d - dt.timedelta(days=k)
+            if k in cobre(p["turno"], dia, parte):
+                t = trabalha(p, dia)
+                total += 1 if t is None else t
+    return total
+
+
 def horas_no_dia(turno, d):
-    h = turno["dias"].get(str(d.weekday()))
+    h = horario(turno, d)
     return horas_computadas(h[0], h[1], turno["intervalo_min"]) if h else 0.0
 
 
@@ -67,8 +103,37 @@ def domingo_a_cada(p, regras):
     return regras["domingo_a_cada"] if p.get("sexo") == "M" else regras["domingo_mulher_a_cada"]
 
 
-def eh_12x36(p):
-    return p["turno"].get("regime") == "12x36"
+def ciclo(p):
+    """(dias de trabalho, dias do ciclo) de quem faz plantão ou rodízio; None nas escalas por semana e de dias fixos."""
+    t = cadastro.tipo_escala(p["turno"]["regime"]) if p["turno"].get("regime") else None
+    return (t["trabalha"], t["trabalha"] + t["folga"]) if t and t["familia"] != "semana" else None
+
+
+def eh_plantao(p):
+    """12x36, 24x72...: 12h ou 24h de trabalho. Valem o descanso entre plantões e a média de horas, não as folgas da semana."""
+    return bool(p["turno"].get("regime")) and cadastro.tipo_escala(p["turno"]["regime"])["familia"] == "plantao"
+
+
+def continuar_ciclo(p, antes, ja_fazia=False):
+    """Primeiro dia de trabalho de uma volta do ciclo, visto na escala do mês anterior ({date: estado}), ou None.
+    Só continua se aquela escala combina com o ciclo (ou se sabemos que a pessoa já fazia): quem acabou de mudar de tipo começa livre."""
+    a, n = ciclo(p)
+    vistos = [(d, e == "T") for d, e in sorted(antes.items()) if e in ("T", "F")][-max(2 * n, 7):]
+    if not any(t for _, t in vistos):
+        return None
+    ultimo = vistos[-1][0]
+    acertos = lambda ini: sum(((d - ini).days % n < a) == t for d, t in vistos)
+    ini = max((ultimo - dt.timedelta(days=k) for k in range(n)), key=acertos)
+    if not ja_fazia and acertos(ini) < 0.8 * len(vistos):
+        return None
+    # No plantão, quem manda é o último: o descanso conta a partir dele, mesmo se ele foi trocado de dia.
+    return max(d for d, t in vistos if t) if a == 1 else ini
+
+
+def media_do_plantao(t):
+    """Horas por semana que o tipo de plantão dá em média, ao longo de muitas voltas. No 12x36 de 11h: 38,5h."""
+    e, s = next(iter(t["dias"].values()))
+    return horas_computadas(e, s, t["intervalo_min"]) * len(t["dias"]) / ciclo({"turno": t})[1]
 
 
 def fechado_vale_folga(i):
@@ -88,43 +153,51 @@ def limite_semana(regras, semana):
     return regras["horas_semana_max_final"] if final else regras["horas_semana_max"]
 
 
-def gerar(pessoas, dias, info, necessidade, minimo, regras, historico=None, fixos=None, segundos=10):
+def gerar(pessoas, dias, info, necessidade, minimo, regras, historico=None, fixos=None, partes=(), segundos=10):
     """Escolhe as folgas. Regras trabalhistas são restrições obrigatórias; cobertura e preferências viram custo.
 
     pessoas: [{id, nome, setor, sexo, turno: {dias, intervalo_min, ciclico}, fora: {date: 'X'|'O'}}]
-             No 12x36, ancora_12x36 (opcional) = um dia trabalhado no mês anterior, para o dia sim, dia não continuar.
+             Em ciclo, ancora (opcional) = primeiro dia de trabalho de uma volta do mês anterior, para o ciclo continuar.
              e, opcional, sem_folga: {dias da semana, 0 = segunda} em que a loja não quer folga (preferência forte)
     info: {date: {pedidos, peso (0-1), pico, feriado, fechado, dsem}}
     necessidade / minimo: {setor: {date: n}} / {setor: n ou [seg..dom]}
     historico: {pid: {date: estado}} dos dias antes do horizonte (continuidade com o mês anterior)
+    partes: turnos do dia com mínimo próprio, [{id, nome, inicio, fim, minimo: {setor: n ou [seg..dom]}}]
     fixos: {(pid, date): estado} dias que não podem mudar (escala do mês anterior, edições travadas)
     Devolve {status, mensagem, celulas: {pid: {date: estado}}}.
     """
     historico, fixos = historico or {}, fixos or {}
+    # 1 se o ciclo da pessoa cai em trabalho no dia: número (ciclo já definido) ou soma das fases que trabalham nele.
+    no_ciclo = lambda p, d: sum(x for f, x in enumerate(fases[p["id"]]) if ((d - dias[0]).days + f) % ciclo(p)[1] < ciclo(p)[0])
     m = cp_model.CpModel()
     w, estado_fixo = {}, {}
-    grupo = {}  # 12x36: 1 = trabalha nos dias pares do horizonte, 0 = nos ímpares
+    fases = {}  # em ciclo: uma variável por ponto do ciclo em que a pessoa pode estar no 1º dia do horizonte
     for p in pessoas:
-        t, ancora = p["turno"], p.get("ancora_12x36")
-        if eh_12x36(p):
-            grupo[p["id"]] = int((ancora - dias[0]).days % 2 == 0) if ancora else m.NewBoolVar("")
+        t, c = p["turno"], ciclo(p)
+        if c:
+            livre = not p.get("ancora")
+            fases[p["id"]] = [m.NewBoolVar("") if livre else int((dias[0] - p["ancora"]).days % c[1] == f) for f in range(c[1])]
+            if livre:
+                m.AddExactlyOne(fases[p["id"]])
         for d in dias:
             if info[d].get("fechado"):
                 # turno de dias fixos: se já era a folga da pessoa, continua folga
-                ja_folga = not t["ciclico"] and not eh_12x36(p) and str(d.weekday()) not in t["dias"]
+                ja_folga = not t["ciclico"] and not c and str(d.weekday()) not in t["dias"]
                 estado_fixo[p["id"], d] = "F" if ja_folga else "L"
             elif d in p.get("fora", {}):
                 estado_fixo[p["id"], d] = p["fora"][d]
             elif (p["id"], d) in fixos:
                 estado_fixo[p["id"], d] = fixos[p["id"], d]
-            elif eh_12x36(p):
-                par, g = (d - dias[0]).days % 2 == 0, grupo[p["id"]]
-                if ancora:
-                    estado_fixo[p["id"], d] = "T" if bool(g) == par else "F"
+            elif str(d.weekday()) not in t["dias"]:  # dia em que a unidade não abre ou fora do turno
+                estado_fixo[p["id"], d] = "F"
+            elif c:
+                no_dia = no_ciclo(p, d)
+                if isinstance(no_dia, int):
+                    estado_fixo[p["id"], d] = "T" if no_dia else "F"
                 else:
-                    w[p["id"], d] = g if par else 1 - g
+                    w[p["id"], d] = no_dia
             elif not t["ciclico"]:
-                estado_fixo[p["id"], d] = "T" if str(d.weekday()) in t["dias"] else "F"
+                estado_fixo[p["id"], d] = "T"
             else:
                 w[p["id"], d] = m.NewBoolVar("")
     trab = lambda pid, d: w[pid, d] if (pid, d) in w else int(estado_fixo[pid, d] in TRABALHO)
@@ -135,12 +208,11 @@ def gerar(pessoas, dias, info, necessidade, minimo, regras, historico=None, fixo
     for p in pessoas:
         pid = p["id"]
         hist = historico.get(pid, {})
-        if eh_12x36(p):
+        if ciclo(p):
             custo += [w[pid, d] * peso_pedido for d in p.get("pedidos", ()) if (pid, d) in w]
-            # Edição na grade puxa a pessoa para o grupo que combina com ela.
-            custo += [(1 - v if fixos[pid, d] == "T" else v) * PESO_SEM_FOLGA for d in dias
-                      if d.month == dias[len(dias) // 2].month and fixos.get((pid, d)) in ("T", "F") and not p.get("ancora_12x36")
-                      for v in [grupo[pid] if (d - dias[0]).days % 2 == 0 else 1 - grupo[pid]]]
+            # Edição na grade puxa a pessoa para o ponto do ciclo que combina com ela.
+            custo += [(1 - no_ciclo(p, d) if fixos[pid, d] == "T" else no_ciclo(p, d)) * PESO_SEM_FOLGA for d in dias
+                      if d.month == dias[len(dias) // 2].month and fixos.get((pid, d)) in ("T", "F") and not p.get("ancora")]
             # Quem vem devendo domingo do mês anterior folga no primeiro, se der.
             ant = [dias[0] - dt.timedelta(days=1 + 7 * k) for k in range(domingo_a_cada(p, regras) - 1)]
             if ant and all(hist.get(d) in TRABALHO for d in ant) and (pid, dias[6]) in w:
@@ -148,6 +220,7 @@ def gerar(pessoas, dias, info, necessidade, minimo, regras, historico=None, fixo
             continue
         if not p["turno"]["ciclico"]:
             continue
+        folgas_semana = cadastro.folgas_da_semana(p["turno"], regras)
         for s in semanas:
             if not any((pid, d) in w for d in s):
                 continue
@@ -156,7 +229,7 @@ def gerar(pessoas, dias, info, necessidade, minimo, regras, historico=None, fixo
             folgas = sum(folga(pid, d) for d in s)
             # "pelo menos": folga a mais só sai quando uma regra obriga (o custo evita o resto),
             # ex.: semana que emenda com dias já fixados do mês anterior e precisa de folga no domingo.
-            devidas = min(possiveis, max(0, regras["folgas_semana"] - fora))
+            devidas = min(possiveis, max(0, folgas_semana - fora))
             m.Add(folgas >= devidas)
             extras = m.NewIntVar(0, 7, "")
             m.Add(extras >= folgas - devidas)
@@ -165,9 +238,16 @@ def gerar(pessoas, dias, info, necessidade, minimo, regras, historico=None, fixo
             # conta como possível: assim a regra nunca deixa a escala sem solução (a validação avisa).
             na_regra = [d for d in s if d.weekday() in regras["folgas_dias"]
                         and ((pid, d) in w or estado_fixo[pid, d] == "F")]
-            m.Add(sum(folga(pid, d) for d in na_regra) >= min(len(na_regra), max(0, regras["folgas_semana"] - fora)))
+            m.Add(sum(folga(pid, d) for d in na_regra) >= min(len(na_regra), max(0, folgas_semana - fora)))
             m.Add(sum(trab(pid, d) * round(horas_no_dia(p["turno"], d) * 60) for d in s)
                   <= round(limite_semana(regras, s) * 60))
+        # Troca de horário (rodízio): sem o descanso mínimo entre um e outro, um dos dois dias é folga.
+        for d in [dias[0] - dt.timedelta(days=1), *dias[:-1]]:
+            descanso, amanha = descanso_entre(p["turno"], d), d + dt.timedelta(days=1)
+            if descanso is not None and descanso < regras["interjornada_h"]:
+                par = [trab(pid, d) if d in info else int(hist.get(d) in TRABALHO), trab(pid, amanha)]
+                if not all(isinstance(x, int) for x in par):
+                    m.Add(sum(par) <= 1)
         # Dias seguidos, emendando com o fim do mês anterior.
         antes = [dias[0] - dt.timedelta(days=k) for k in range(regras["max_dias_seguidos"], 0, -1)]
         linha = [int(hist.get(d) in TRABALHO) for d in antes] + [trab(pid, d) for d in dias]
@@ -214,13 +294,14 @@ def gerar(pessoas, dias, info, necessidade, minimo, regras, historico=None, fixo
 
     # Cobertura por setor: mínimo (quase obrigatório) e necessidade pela demanda (desejável).
     faltas = {}
+    trab_ou_historico = lambda p, d: trab(p["id"], d) if d in info else (int(e in TRABALHO) if (e := historico.get(p["id"], {}).get(d)) else None)
     por_setor = defaultdict(list)
     for p in pessoas:
         por_setor[p["setor"]].append(p)
     for setor, ps in por_setor.items():
-        ciclicos = [p for p in ps if p["turno"]["ciclico"] and not eh_12x36(p)]
+        ciclicos = [p for p in ps if p["turno"]["ciclico"]]
         sem_demanda = not any(necessidade.get(setor, {}).values())
-        tem_minimo = any(minimo_dia(minimo, setor, d) for d in dias[:7])
+        tem_minimo = any(minimo_dia(x, setor, d) for x in (minimo, *(p["minimo"] for p in partes)) for d in dias[:7])
         for d in dias:
             if info[d].get("fechado"):
                 continue
@@ -237,19 +318,27 @@ def gerar(pessoas, dias, info, necessidade, minimo, regras, historico=None, fixo
             m.Add(escalados + fm >= minimo_dia(minimo, setor, d))
             m.Add(escalados + fn >= necessidade.get(setor, {}).get(d, 0))
             faltas[setor, d] = fm
+            for parte in partes:
+                if precisa := minimo_dia(parte["minimo"], setor, d):
+                    fp = m.NewIntVar(0, 99, "")
+                    m.Add(presentes_na_parte(ps, d, parte, trab_ou_historico) + fp >= precisa)
+                    custo.append(PESO_FALTA_MINIMO * fp)
             custo += [PESO_FALTA_MINIMO * fm, PESO_FALTA_NECESSARIO * fn]
             # Custo crescente: faltar 3 num dia pesa mais que faltar 1 em três dias (espalha as folgas de domingo).
             for k in range(1, 16):
                 extra = m.NewIntVar(0, 99, "")
                 m.Add(extra >= fn - k)
                 custo.append(PESO_FALTA_NECESSARIO * extra)
-        # 12x36: os dois grupos do setor com tamanho parecido.
-        gs = [grupo[p["id"]] for p in ps if eh_12x36(p)]
-        if len(gs) > 1:
-            dif = m.NewIntVar(0, len(gs), "")
-            m.Add(dif >= 2 * sum(gs) - len(gs))
-            m.Add(dif >= len(gs) - 2 * sum(gs))
-            custo.append(PESO_EQUILIBRIO * dif)
+        # Em ciclo: quem faz o mesmo tipo se reveza, com a mesma quantidade de gente em cada dia da volta.
+        for c in {ciclo(p) for p in ps if ciclo(p)}:
+            gs = [p for p in ps if ciclo(p) == c]
+            if len(gs) > 1:
+                hi, lo = m.NewIntVar(0, len(gs), ""), m.NewIntVar(0, len(gs), "")
+                for d in dias[:c[1]]:
+                    juntos = sum(no_ciclo(p, d) for p in gs)
+                    m.Add(hi >= juntos)
+                    m.Add(lo <= juntos)
+                custo.append(PESO_EQUILIBRIO * (hi - lo))
         # Equilíbrio: folgas em sábado/domingo distribuídas por igual dentro do setor.
         fds = [sum(folga(p["id"], d) for d in dias if d.weekday() >= 5) for p in ps if p["turno"]["ciclico"]]
         if len(fds) > 1 and regras["equilibrar_fds"]:
@@ -273,10 +362,12 @@ def gerar(pessoas, dias, info, necessidade, minimo, regras, historico=None, fixo
         c = celulas[p["id"]] = {}
         for d in dias:
             c[d] = estado_fixo[p["id"], d] if (p["id"], d) in estado_fixo else ("T" if sol.Value(w[p["id"], d]) else "F")
+            if c[d] == "L" and ciclo(p) and not sol.Value(no_ciclo(p, d)):  # já era a folga do ciclo: continua folga
+                c[d] = "F"
     return {"status": "otima" if st == cp_model.OPTIMAL else "boa", "mensagem": "", "celulas": celulas}
 
 
-def validar(pessoas, dias, mes_dias, celulas, info, necessidade, minimo, regras, historico=None):
+def validar(pessoas, dias, mes_dias, celulas, info, necessidade, minimo, regras, historico=None, partes=()):
     """Confere a escala (gerada ou editada) contra as regras. Não muda nada.
 
     Devolve problemas [{nivel: erro|aviso, pessoa, data, regra, mensagem}], resumo por pessoa e cobertura.
@@ -293,8 +384,9 @@ def validar(pessoas, dias, mes_dias, celulas, info, necessidade, minimo, regras,
         pid, nome, t, c = p["id"], p["nome"], p["turno"], celulas[p["id"]]
         hist = historico.get(pid, {})
         turnos_usados.setdefault(t["nome"], (t, []))[1].append(nome)
-        # Semanas: folgas e horas (o 12x36 tem regras próprias, abaixo)
-        for k in range(0, 0 if eh_12x36(p) else len(dias), 7):
+        # Semanas: folgas e horas (o plantão tem regras próprias, abaixo)
+        devidas = cadastro.folgas_da_semana(t, regras)
+        for k in range(0, 0 if eh_plantao(p) else len(dias), 7):
             s = dias[k:k + 7]
             if not mes & set(s):
                 continue
@@ -304,31 +396,39 @@ def validar(pessoas, dias, mes_dias, celulas, info, necessidade, minimo, regras,
                     p_("aviso", nome, s[0], "remanejamento", f"Semana de {br(s[0])}: folgas na outra unidade precisam ser conferidas lá.")
                 continue
             folgas = est.count("F") + sum(c[d] == "L" and fechado_vale_folga(info[d]) for d in s)
-            if folgas < regras["folgas_semana"]:
+            if folgas < devidas:
                 extra = " Convocação sem folga compensatória na mesma semana." if "C" in est else ""
                 p_("erro", nome, s[0], "repouso semanal",
-                   f"Semana de {br(s[0])}: {folgas} folga(s); mínimo {regras['folgas_semana']}.{extra}")
+                   f"Semana de {br(s[0])}: {folgas} folga(s); mínimo {devidas}.{extra}")
             elif t["ciclico"]:  # turno de dias fixos não escolhe o dia da folga
                 na_regra = sum(c[d] == "F" and d.weekday() in regras["folgas_dias"] or c[d] == "L" and fechado_vale_folga(info[d]) for d in s)
-                if na_regra < regras["folgas_semana"]:
+                if na_regra < devidas:
                     p_("aviso", nome, s[0], "dias da folga",
                        f"Semana de {br(s[0])}: {na_regra} folga(s) nos dias da regra ({cadastro.faixa_dias(regras['folgas_dias'])});"
-                       f" o combinado são {regras['folgas_semana']}.")
+                       f" o combinado são {devidas}.")
             h = sum(horas_no_dia(t, d) for d in s if c[d] in TRABALHO)
             if h > limite_semana(regras, s) + 1e-6:
                 p_("erro", nome, s[0], "jornada semanal", f"Semana de {br(s[0])}: {h:.1f}h; limite {limite_semana(regras, s)}h.")
+        for d in [mes_dias[0] - dt.timedelta(days=1), *mes_dias]:
+            amanha = d + dt.timedelta(days=1)
+            if amanha not in mes or c[amanha] not in TRABALHO or c.get(d, hist.get(d)) not in TRABALHO:
+                continue
+            descanso = descanso_entre(t, d)
+            if descanso is not None and descanso < regras["interjornada_h"]:
+                p_("erro", nome, amanha, "interjornada", f"Sai às {horario(t, d)[1]} em {br(d)} e entra às {horario(t, amanha)[0]} em {br(amanha)}:"
+                   f" {max(0, descanso):.0f}h de descanso; mínimo {regras['interjornada_h']}h.")
         # Dias seguidos
         seq, ini = 0, None
         linha = sorted(hist.items()) + [(d, c[d]) for d in dias]
         for d, e in linha:
             if e in TRABALHO:
                 seq, ini = seq + 1, ini or d
-                if seq == regras["max_dias_seguidos"] + 1 and d in mes and not eh_12x36(p):
+                if seq == regras["max_dias_seguidos"] + 1 and d in mes and not eh_plantao(p):
                     p_("erro", nome, d, "dias seguidos", f"{seq} dias seguidos de trabalho desde {br(ini)}; máximo {regras['max_dias_seguidos']}.")
             elif e != "O":
                 seq, ini = 0, None
-        # Folgas seguidas (turno de dias fixos e 12x36 não escolhem a folga)
-        if t["ciclico"] and not eh_12x36(p):
+        # Folgas seguidas (turno de dias fixos e ciclos não escolhem a folga)
+        if t["ciclico"]:
             for descanso, seguidos in groupby(linha, key=lambda x: x[1] in DESCANSO):
                 seguidos = list(seguidos)
                 passou = seguidos[regras["max_folgas_seguidas"]:]
@@ -336,16 +436,18 @@ def validar(pessoas, dias, mes_dias, celulas, info, necessidade, minimo, regras,
                 if descanso and any(d in mes for d, _ in passou) and any(e == "F" for _, e in seguidos):
                     p_("aviso", nome, next(d for d, _ in passou if d in mes), "folgas seguidas",
                        f"{len(seguidos)} dias seguidos de folga ({br(seguidos[0][0])} a {br(seguidos[-1][0])}); máximo {regras['max_folgas_seguidas']}.")
-        if eh_12x36(p):
-            for (d0, e0), (d1, e1) in zip(linha, linha[1:]):
-                # o último dia do mês anterior só conta se ele também foi 12x36
-                if e0 in TRABALHO and e1 in TRABALHO and d1 in mes and (d0 in mes or p.get("ancora_12x36")):
-                    p_("erro", nome, d1, "descanso 36h", f"Trabalha em {br(d0)} e {br(d1)}: no 12x36 são 36h de descanso depois de cada plantão.")
+        if eh_plantao(p):
+            plantoes, volta = [d for d, e in linha if e in TRABALHO], ciclo(p)[1]
+            for d0, d1 in zip(plantoes, plantoes[1:]):
+                # os plantões do mês anterior só contam se ela já fazia esta escala
+                if (d1 - d0).days < volta and d1 in mes and (d0 in mes or p.get("ancora")):
+                    p_("erro", nome, d1, "descanso entre plantões",
+                       f"Trabalha em {br(d0)} e {br(d1)}: no {t['regime']} são {t['regime'].split('x')[1]}h de descanso depois de cada plantão.")
             presentes = [d for d in mes_dias if c[d] not in ("X", "O")]
             h = sum(horas_no_dia(t, d) for d in presentes if c[d] in TRABALHO)
             media, limite = h * 7 / len(presentes) if presentes else 0, limite_semana(regras, mes_dias)
-            if media > limite + 1e-6:
-                p_("aviso", nome, None, "média 12x36", f"Média de {media:.1f}h por semana no mês; limite {limite}h. O que passar é compensado ou pago como hora extra, conforme a convenção.")
+            if media > limite + 1e-6 and media_do_plantao(t) <= limite + 1e-6:  # se o tipo já passa do limite, o turno é que avisa
+                p_("aviso", nome, None, "média de horas", f"Média de {media:.1f}h por semana no mês; limite {limite}h. O que passar é compensado ou pago como hora extra, conforme a convenção.")
         for d in sorted(p.get("pedidos", ())):
             if d in mes and c[d] in TRABALHO:
                 p_("aviso", nome, d, "pedido de folga", f"Pediu folga em {br(d)} e ficou trabalhando.")
@@ -382,13 +484,20 @@ def validar(pessoas, dias, mes_dias, celulas, info, necessidade, minimo, regras,
     # Turno: o horário vem do cadastro e aqui só se confere, uma vez por turno.
     for nome_t, (t, quem) in turnos_usados.items():
         rot = f"Turno {nome_t} ({len(quem)} pessoa(s))"
-        for e, s in sorted({tuple(x) for x in t["dias"].values()}):
+        for e, s in sorted({tuple(x) for x in horarios_do_turno(t)}):
             h = horas_computadas(e, s, t["intervalo_min"])
-            if t.get("regime") != "12x36" and h > regras["horas_dia_max"] + 1e-6:
+            if not eh_plantao({"turno": t}) and h > regras["horas_dia_max"] + 1e-6:
                 p_("erro", None, None, "jornada diária", f"{rot}: {e}–{s} dá {h:.1f}h por dia; limite {regras['horas_dia_max']}h.")
-            if 24 - horas(e, s) < regras["interjornada_h"]:
+            volta = ciclo({"turno": t})
+            if 24 * (volta[1] if volta and volta[0] == 1 else 1) - horas(e, s) < regras["interjornada_h"]:
                 p_("erro", None, None, "interjornada", f"{rot}: {e}–{s} deixa menos de {regras['interjornada_h']}h entre jornadas.")
-        if any(horas(e, s, t["intervalo_min"]) > 6 for e, s in t["dias"].values()) and t["intervalo_min"] < regras["intervalo_min_acima_6h"]:
+        if eh_plantao({"turno": t}):
+            media, limite = media_do_plantao(t), limite_semana(regras, mes_dias)
+            if media > limite + 1e-6:
+                p_("erro", None, None, "média de horas", f"{rot}: dá {media:.1f}h por semana em média; limite {limite}h.")
+            if cadastro.tipo_escala(t["regime"])["horas"] == 24:
+                p_("aviso", None, None, "plantão de 24h", f"{rot}: plantão de 24h precisa de convenção ou acordo coletivo.")
+        if any(horas(e, s, t["intervalo_min"]) > 6 for e, s in horarios_do_turno(t)) and t["intervalo_min"] < regras["intervalo_min_acima_6h"]:
             p_("aviso", None, None, "intervalo", f"{rot}: intervalo de {t['intervalo_min']} min só vale com norma coletiva (CCT/ACT).")
 
     cobertura = defaultdict(dict)
@@ -400,6 +509,12 @@ def validar(pessoas, dias, mes_dias, celulas, info, necessidade, minimo, regras,
             mi = 0 if info[d].get("fechado") else minimo_dia(minimo, setor, d)
             ne = 0 if info[d].get("fechado") else max(mi, necessidade.get(setor, {}).get(d, 0))
             cobertura[setor][d.isoformat()] = {"escalados": esc, "minimo": mi, "necessario": ne}
+            for parte in [] if info[d].get("fechado") else partes:
+                n = presentes_na_parte(ps, d, parte, lambda p, dia: int(e in TRABALHO) if (e := celulas[p["id"]].get(dia) or historico.get(p["id"], {}).get(dia)) else None)
+                precisa = minimo_dia(parte["minimo"], setor, d)
+                cobertura[setor][d.isoformat()].setdefault("turnos", {})[parte["id"]] = {"escalados": n, "minimo": precisa}
+                if n < precisa:
+                    p_("erro", None, d, "mínimo do turno", f"{setor} em {br(d)}, {parte['nome']}: {n} de {precisa} (faltam {precisa - n}).")
             if esc < mi:
                 p_("erro", None, d, "cobertura mínima", f"{setor} em {br(d)}: {esc} de {mi} (faltam {mi - esc}).")
             elif esc < ne:
@@ -423,8 +538,8 @@ def custos(pessoas, mes_dias, celulas, info):
                 continue
             conv += c[d] == "C"
             # No 12x36 o salário do mês já cobre o feriado trabalhado (CLT art. 59-A, parágrafo único).
-            feri += bool(info[d].get("feriado")) and not eh_12x36(p)
-            h = p["turno"]["dias"].get(str(d.weekday()))
+            feri += bool(info[d].get("feriado")) and p["turno"].get("regime") != "12x36"
+            h = horario(p["turno"], d)
             noturnas += cadastro.horas_noturnas(*h) if h else 0
     return {"convocacoes": conv, "feriados_trabalhados": feri, "horas_noturnas": round(noturnas)}
 
@@ -432,10 +547,11 @@ def custos(pessoas, mes_dias, celulas, info):
 def deficit(validacao):
     """Pessoas a mais que fariam falta, por setor: o pior dia abaixo do mínimo e da necessidade."""
     out = {}
+    falta = lambda v: max(x["minimo"] - x["escalados"] for x in [v, *v.get("turnos", {}).values()])  # no dia ou em algum turno dele
     for setor, dias in validacao["cobertura"].items():
-        fm = max([v["minimo"] - v["escalados"] for v in dias.values()] + [0])
+        fm = max([falta(v) for v in dias.values()] + [0])
         fn = max([v["necessario"] - v["escalados"] for v in dias.values()] + [0])
         if fm or fn:
             out[setor] = {"abaixo_do_minimo": fm, "abaixo_da_demanda": fn,
-                          "dias_abaixo_do_minimo": sum(v["escalados"] < v["minimo"] for v in dias.values())}
+                          "dias_abaixo_do_minimo": sum(falta(v) > 0 for v in dias.values())}
     return out

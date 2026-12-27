@@ -5,10 +5,10 @@ import os
 import sqlite3
 import threading
 import time
-import traceback
 from contextlib import closing
 
 import cadastro
+import erros
 
 BACKUPS = 14  # dias de backup guardados
 
@@ -33,8 +33,8 @@ def _laco(hora):
         time.sleep((proxima - agora).total_seconds())
         try:
             print(f"[backup] ok: {backup()}", flush=True)
-        except Exception:  # registra e tenta de novo no dia seguinte
-            print(f"[backup] falhou\n{traceback.format_exc()}", flush=True)
+        except Exception as e:  # registra e tenta de novo no dia seguinte
+            erros.registrar("BACKUP", "backup diário falhou", exc=e)
 
 
 def iniciar():

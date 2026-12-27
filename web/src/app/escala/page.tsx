@@ -4,8 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
-  CalendarHeart, CalendarX2, Check, ChevronDown, ChevronRight, CircleAlert, Copy, Download, FolderOpen, History, Info, Plus, RefreshCw, Save, Search,
-  Printer, SlidersHorizontal, Star, Trash2, TreePalm, Undo2, X,
+  ArrowRight, CalendarHeart, CalendarX2, Check, ChevronRight, CircleAlert, Copy, Download, FolderOpen, History, Info, PencilLine, Plus, RefreshCw, Save,
+  Printer, SlidersHorizontal, Star, TreePalm, Undo2, X,
 } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -17,26 +17,29 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useSelecao } from "@/components/shell";
+import { abreNaEscala, useSelecao } from "@/components/shell";
 import { Aviso } from "@/components/aviso";
-import { Carregando, Vazio } from "@/components/blocos";
-import { Cabecalho } from "@/components/cabecalho";
+import { Carregando, Falha, Vazio } from "@/components/blocos";
+import { Topo } from "@/components/topo";
+import { SeletorColaborador, type Colab } from "@/components/seletor-colaborador";
 import { Escolha } from "@/components/escolha";
+import { nomeDoTipo } from "@/lib/turno";
 import { padrao12x36, Seletor12x36 } from "@/components/escala-12x36";
-import { SeletorExpediente, type Expediente } from "@/components/expediente";
 import { EscalaDia, EscalaPessoa } from "@/components/escala-celular";
+import { HistoricoEdicoes } from "@/components/historico-edicoes";
 import { HistoricoEscala } from "@/components/historico-escala";
 import { InfoTip } from "@/components/info-tip";
+import { AvisoComSolucao, Resolver } from "@/components/resolver";
 import { resumoModelo } from "@/components/modelos-folga";
 import { faixaDias, Segmentado } from "@/components/segmentado";
+import { SeletorUnidade } from "@/components/seletor-unidade";
 import { contarCenario, resumoDe, salvoEm } from "@/lib/cenarios";
 import { useCelular } from "@/lib/celular";
 import { EDITAVEIS, ESTADO, piorDia, problemasPorCelula, setoresDe, type Destaque } from "@/lib/grade";
+import { desfazer, editarCelula, listarEdicoes, type Edicao } from "@/lib/edicoes";
 import { guardarRascunho, lerRascunho } from "@/lib/rascunho";
 import { COMO_RESOLVER } from "@/lib/regras";
-import { api, CENARIO_VAZIO, dataBR, DIAS, JORNADA_40H_DESDE, MESES, num, plural, textoMinimo, type Cenario, type Escala, type Pessoa, type Problema } from "@/lib/api";
-
-type Colab = { id: string; nome: string; unidade: string; setor: string };
+import { api, apiArquivo, CENARIO_VAZIO, dataBR, DIAS, JORNADA_40H_DESDE, MESES, num, plural, textoMinimo, type Cenario, type Escala, type Pessoa, type Problema, type Unidade } from "@/lib/api";
 
 const horaDe = (iso: string) => new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 const somaDeficit = (esc: Escala, k: "abaixo_do_minimo" | "abaixo_da_demanda") => Object.values(esc.deficit).reduce((s, d) => s + d[k], 0);
@@ -44,44 +47,54 @@ const somaDeficit = (esc: Escala, k: "abaixo_do_minimo" | "abaixo_da_demanda") =
 /** Já abriu a escala desde que a página carregou? O pop-up de alterações pendentes só aparece ao entrar ou recarregar. */
 let abriuNestaCarga = false;
 
+type Aprovada = { id: number; nome: string; criada_em: string; por?: string | null };
+const aprovadaDe = (unidade: string, ano: number, mes: number) => api<Aprovada | null>(`/escala/aprovada?unidade=${encodeURIComponent(unidade)}&ano=${ano}&mes=${mes}`);
+const avisarMudanca = () => toast.warning("Férias, expediente ou quadro mudaram depois que esta escala foi salva. Gere de novo para atualizar.", { duration: 10000 });
+
 export default function PaginaEscala() {
-  const { unidade, ano, mes, unidades, usuario } = useSelecao();
+  const { unidade, ano, mes, unidades, usuario, definir } = useSelecao();
   const router = useRouter();
   const [cenario, setCenario] = useState<Cenario>(CENARIO_VAZIO);
   const [esc, setEsc] = useState<Escala | null>(null);
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState("");
-  const [painel, setPainel] = useState<"" | "salvar" | "retomar" | "cenario" | "problemas" | "ausencias" | "historico">("");
+  const [falhouAoAbrir, setFalhouAoAbrir] = useState(false);  // o que "Tentar de novo" repete: abrir a aprovada ou gerar
+  const [painel, setPainel] = useState<"" | "salvar" | "retomar" | "cenario" | "problemas" | "historico" | "edicoes">("");
   const [destaque, setDestaque] = useState<Destaque>(null);
   // No celular a grade do mês não cabe: por padrão mostra um dia ou uma pessoa por vez.
   const celular = useCelular();
   const [vista, setVista] = useState<"dia" | "pessoa" | "grade">("dia");
   const [dia, setDia] = useState(`${ano}-${String(mes).padStart(2, "0")}-01`);
   // Escala aprovada do mês = simulação marcada como base (emenda o mês seguinte).
-  const [aprovada, setAprovada] = useState<{ nome: string; criada_em: string; por?: string | null } | null>(null);
-  const lerAprovada = useCallback(() => api<typeof aprovada>(`/escala/aprovada?unidade=${encodeURIComponent(unidade)}&ano=${ano}&mes=${mes}`)
-    .then(setAprovada).catch(() => setAprovada(null)), [unidade, ano, mes]);
+  const [aprovada, setAprovada] = useState<Aprovada | null>(null);
+  const lerAprovada = useCallback(() => aprovadaDe(unidade, ano, mes).then(setAprovada).catch(() => setAprovada(null)), [unidade, ano, mes]);
   useEffect(() => { lerAprovada(); }, [lerAprovada]);
 
   // O que o usuário mudou fica guardado por unidade e mês: trocar de mês ou de unidade e voltar não perde nada.
   const [rascunhoEm, setRascunhoEm] = useState("");  // quando o rascunho foi guardado; vazio = nada fora do que está salvo
   const [salvoAqui, setSalvoAqui] = useState(false);  // a tela mostra um cenário salvo, sem mudanças
+  const [salva, setSalva] = useState<number>();  // qual é ele
+  const eAprovada = !!aprovada && salvoAqui && salva === aprovada.id;  // o selo só vale para a própria escala aprovada
   const montada = useRef(true);
   useEffect(() => { montada.current = true; return () => { montada.current = false; }; }, []);
-  // Aberta de Cenários salvos: mostra como foi salva, até o usuário mandar gerar de novo.
+  // Aberta de Escalas salvas: mostra como foi salva, até o usuário mandar gerar de novo.
   const aberta = useRef(false);
+  // A escala salva como foi aberta: desfeitas todas as mudanças, a tela volta a ser ela.
+  const original = useRef<{ cenario: Cenario; celulas: string; salva?: number } | null>(null);
   const guardar = useCallback((c: Cenario, celulas?: Escala["celulas"]) => {
     const tem = aberta.current || contarCenario(c) > 0 || Object.keys(c.travados).length > 0;
-    if (!guardarRascunho(unidade, ano, mes, tem ? { cenario: c, celulas, aberta: aberta.current } : null)) toast.error("O navegador não guardou as alterações. Use Salvar em Cenários para não perder.");
+    if (!guardarRascunho(unidade, ano, mes, tem ? { cenario: c, celulas, aberta: aberta.current } : null)) toast.error("O navegador não guardou as alterações. Clique em Salvar escala para não perder.");
     setRascunhoEm(tem ? new Date().toISOString() : "");
     setSalvoAqui(false);
   }, [unidade, ano, mes]);
 
   const gerar = useCallback(async (c: Cenario, registrar = false) => {
     aberta.current = false;
+    original.current = null;
     guardar(c);  // se sair antes de terminar, a volta gera de novo com o mesmo cenário
     setCarregando(true);
     setErro("");
+    setFalhouAoAbrir(false);
     try {
       const r = await api<Escala>("/escala/gerar", { corpo: { unidade, ano, mes, cenario: c, registrar } });
       if (!montada.current) return;
@@ -96,45 +109,91 @@ export default function PaginaEscala() {
     }
   }, [unidade, ano, mes, guardar]);
 
-  // A página remonta a cada troca de unidade, mês ou ano (Shell), então basta gerar na montagem.
+  /** Mostra a escala aprovada do mês como foi aprovada; sem nenhuma, gera. Não fica no navegador: na próxima visita vale a aprovada daquele momento. */
+  const abrirAprovada = useCallback(async () => {
+    setCarregando(true);
+    setErro("");
+    setFalhouAoAbrir(false);
+    try {
+      const a = await aprovadaDe(unidade, ano, mes);
+      if (!montada.current) return;
+      if (!a) { setCenario(CENARIO_VAZIO); await gerar(CENARIO_VAZIO); return; }
+      const { dados } = await api<{ dados: { cenario: Cenario; celulas: Escala["celulas"] } }>(`/simulacoes/${a.id}`);
+      const c = { ...CENARIO_VAZIO, ...dados.cenario };
+      const e = await api<Escala>("/escala/validar", { corpo: { unidade, ano, mes, cenario: c, celulas: dados.celulas } });
+      if (!montada.current) return;
+      guardarRascunho(unidade, ano, mes, null);
+      aberta.current = true;
+      original.current = { cenario: c, celulas: JSON.stringify(dados.celulas), salva: a.id };
+      setAprovada(a); setCenario(c); setEsc(e); setSalva(a.id); setSalvoAqui(true); setRascunhoEm("");
+      if (e.desatualizada) avisarMudanca();
+    } catch (e) {
+      setErro((e as Error).message);
+      setFalhouAoAbrir(true);
+    } finally {
+      setCarregando(false);
+    }
+  }, [unidade, ano, mes, gerar]);
+
+  // A página remonta a cada troca de unidade, mês ou ano (Shell), então basta abrir na montagem: o que a pessoa mudou, a aprovada ou uma nova.
   useEffect(() => {
     const r = lerRascunho(unidade, ano, mes);
     /* eslint-disable react-hooks/set-state-in-effect -- busca a escala na montagem */
-    if (r) setCenario(r.cenario);
-    if (r && !r.intacta && !abriuNestaCarga) setPainel("retomar");
+    if (!r) { abriuNestaCarga = true; abrirAprovada(); return; }
+    setCenario(r.cenario);
+    if (!r.intacta && !abriuNestaCarga) setPainel("retomar");
     abriuNestaCarga = true;
-    if (!r?.celulas) { gerar(r?.cenario ?? CENARIO_VAZIO); return; }
+    if (!r.celulas) { gerar(r.cenario); return; }
     aberta.current = !!r.aberta;
+    if (r.intacta) original.current = { cenario: r.cenario, celulas: JSON.stringify(r.celulas), salva: r.salva };
     setRascunhoEm(r.intacta ? "" : r.em ?? new Date().toISOString());
     setSalvoAqui(!!r.intacta);
+    setSalva(r.salva);
     setCarregando(true);
     /* eslint-enable react-hooks/set-state-in-effect */
     api<Escala>("/escala/validar", { corpo: { unidade, ano, mes, cenario: r.cenario, celulas: r.celulas } }).then((e) => {
       if (!montada.current) return;
-      if (e.desatualizada && r.aberta) toast.warning("Férias, expediente ou quadro mudaram depois que esta escala foi salva. Gere de novo para atualizar.", { duration: 10000 });
+      if (e.desatualizada && r.aberta) avisarMudanca();
       if (e.desatualizada && !r.aberta) {
         toast.info("Férias, expediente ou quadro mudaram: a escala foi refeita com as suas edições.");
         gerar(r.cenario);
       } else { setEsc(e); setCarregando(false); }
     }).catch(() => { if (montada.current) gerar(r.cenario); });
-  }, [gerar, unidade, ano, mes]);
+  }, [gerar, abrirAprovada, unidade, ano, mes]);
 
   async function validar(celulas: Escala["celulas"], c: Cenario) {
     try {
       setEsc(await api<Escala>("/escala/validar", { corpo: { unidade, ano, mes, cenario: c, celulas } }));
     } catch (e) {
-      toast.error((e as Error).message);
+      toast.error("A mudança ficou guardada, mas as regras não foram conferidas.", { description: (e as Error).message, action: { label: "Conferir", onClick: () => validar(celulas, c) } });
     }
   }
 
   function editar(p: Pessoa, data: string, novo: string) {
     if (!esc || esc.celulas[p.id][data] === novo) return;
-    const celulas = { ...esc.celulas, [p.id]: { ...esc.celulas[p.id], [data]: novo } };
-    const c = { ...cenario, travados: { ...cenario.travados, [p.id]: { ...cenario.travados[p.id], [data]: novo } } };
-    setCenario(c);
+    const e = editarCelula(cenario, esc.celulas, p.id, data, novo);
+    mudar(e.cenario, e.celulas);
+  }
+
+  function mudar(c: Cenario, celulas: Escala["celulas"]) {
+    if (!esc) return;
+    const o = original.current, voltou = o && JSON.stringify(celulas) === o.celulas;
+    setCenario(voltou ? o.cenario : c);
     setEsc({ ...esc, celulas });
-    guardar(c, celulas);
-    validar(celulas, c);
+    if (voltou) {
+      // a aprovada não fica no navegador (ver abrirAprovada)
+      guardarRascunho(unidade, ano, mes, o.salva === aprovada?.id ? null : { cenario: o.cenario, celulas, aberta: true, intacta: true, salva: o.salva });
+      setRascunhoEm(""); setSalva(o.salva); setSalvoAqui(true);
+    } else guardar(c, celulas);
+    validar(celulas, voltou ? o.cenario : c);
+  }
+
+  function desfazerEdicoes(es: Edicao[]) {
+    if (!esc) return;
+    const d = desfazer(cenario, esc.celulas, es);
+    if (d.refazer) aplicar(d.cenario);
+    else mudar(d.cenario, d.celulas);
+    toast.success(es.length === 1 ? "Edição desfeita" : `${es.length} edições desfeitas`);
   }
 
   async function aplicar(c: Cenario, salvar = false) {
@@ -153,7 +212,7 @@ export default function PaginaEscala() {
   }
 
   const podeSalvar = !!usuario && usuario.papel !== "gestora";
-  const descartar = () => aplicar(CENARIO_VAZIO);
+  const descartar = () => { setPainel(""); abrirAprovada(); };
   function irAoSetor(setor: string) {
     if (celular && esc) { setVista("dia"); setDia(piorDia(esc, setor)); }
     setTimeout(() => document.getElementById(`setor-${setor}`)?.scrollIntoView({ block: celular ? "start" : "center", behavior: "smooth" }), 100);
@@ -164,50 +223,55 @@ export default function PaginaEscala() {
     setTimeout(() => window.print(), 200);
   }
 
-  const edicoes = Object.values(cenario.travados).reduce((n, d) => n + Object.keys(d).length, 0);
+  const edicoes = listarEdicoes(cenario).length;
   const titulo = `${unidade} — ${MESES[mes - 1]} de ${ano}`;
+  const anterior = mes > 1 ? { ano, mes: mes - 1 } : { ano: ano - 1, mes: 12 };
   const nCenario = contarCenario(cenario);
-  const n12x36 = esc?.pessoas.filter((p) => p.turno.regime === "12x36").length ?? 0;
-  const modelo = !n12x36 ? "modelo 5x2" : n12x36 === esc?.pessoas.length ? "modelo 12x36" : `5x2 e 12x36 (${plural(n12x36, "pessoa", "pessoas")})`;
+  const tipos = Object.entries((esc?.pessoas ?? []).reduce<Record<string, number>>((n, p) => { const t = nomeDoTipo(p.turno); n[t] = (n[t] ?? 0) + 1; return n; }, {})).sort((a, b) => b[1] - a[1]);
+  const modelo = tipos.map(([t, n]) => (tipos.length > 1 ? `${n} em ${t.toLowerCase()}` : t.toLowerCase())).join(", ");
 
   return (
     <div className="mx-auto max-w-[1600px] space-y-4 print:space-y-1">
-      <Cabecalho
-        titulo="Escala do mês"
-        info={<InfoTip>Clique numa célula para alternar entre Trabalha, Folga e Convocado. Com o mouse sobre a célula (ou com ela selecionada), as teclas T, F e C trocam direto. O que você muda é salvo sozinho neste navegador, só para você, e continua aqui se você sair ou recarregar. Salvar em Cenários registra a escala no sistema, com o seu nome, para os outros verem.</InfoTip>}
+      <Topo
+        info={<InfoTip>Clique numa célula para alternar entre Trabalha, Folga e Convocado. Com o mouse sobre a célula (ou com ela selecionada), as teclas T, F e C trocam direto. O que você muda é salvo sozinho neste navegador, só para você, e continua aqui se você sair ou recarregar. Salvar escala registra no sistema, com o seu nome, para os outros verem.</InfoTip>}
         sub={<span className="flex flex-wrap items-center gap-2">{titulo} · {modelo}
-          {aprovada
+          {!esc ? null : aprovada && eAprovada
             ? <Badge variant="outline" className="border-emerald-300 bg-emerald-50 text-emerald-800" title={`“${aprovada.nome}”, aprovada em ${salvoEm(aprovada.criada_em)}`}><Star /> Aprovada{aprovada.por && ` por ${aprovada.por}`} em {dataBR(aprovada.criada_em.slice(0, 10))}</Badge>
-            : <Badge variant="outline" className="text-muted-foreground" title="Nenhuma escala deste mês foi aprovada ainda.">Ainda não aprovada</Badge>}
-          {cenario.origem && <Badge variant="outline" className="border-sky-300 bg-sky-50 text-sky-900" title={`A escala original foi montada em ${cenario.origem.unidade}: “${cenario.origem.nome}”. O que você mudar aqui não altera a original.`}><Copy /> Réplica de {cenario.origem.unidade}</Badge>}
-          {salvoAqui && <Badge variant="outline" title="Igual ao que está em Cenários salvos."><FolderOpen /> Salva em Cenários</Badge>}
-          {esc?.modelo_folga && <Badge variant="outline" title={`Modelo “${esc.modelo_folga.nome}” (Configurações → Dias sem folga)`}>Sem folga · {resumoModelo(esc.modelo_folga)}</Badge>}
+            : aprovada ? <>
+              <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-900" title={`O mês já tem uma escala aprovada (“${aprovada.nome}”), e não é esta.`}>Não é a aprovada</Badge>
+              {/* com mudança por salvar, quem troca é Escalas salvas, que pergunta antes */}
+              <button type="button" className="underline underline-offset-2 hover:text-foreground print:hidden" onClick={() => (rascunhoEm ? router.push("/cenarios") : abrirAprovada())}>Ver a aprovada</button>
+            </> : <Badge variant="outline" className="text-muted-foreground" title="Nenhuma escala deste mês foi aprovada ainda.">Ainda não aprovada</Badge>}
+          {cenario.origem && <Badge variant="outline" className="border-sky-300 bg-sky-50 text-sky-900" title={`A escala original foi montada em ${cenario.origem.unidade}: “${cenario.origem.nome}”. O que você mudar aqui não altera a original.`}><Copy /> Cópia de {cenario.origem.unidade}</Badge>}
+          {salvoAqui && <Badge variant="outline" title="Igual ao que está em Escalas salvas."><FolderOpen /> Salva</Badge>}
+          {esc?.modelo_folga && <Badge variant="outline" title={`Modelo “${esc.modelo_folga.nome}” (página Dias sem folga)`}>Sem folga · {resumoModelo(esc.modelo_folga)}</Badge>}
         </span>}
         extra={
           <Button variant="outline" onClick={() => setPainel("cenario")}>
-            <SlidersHorizontal /> Cenário {nCenario > 0 && <Badge variant="secondary" className="ml-0.5 h-4 px-1.5">{nCenario}</Badge>}
+            <SlidersHorizontal /> Ajustes do mês {nCenario > 0 && <Badge variant="secondary" className="ml-0.5 h-4 px-1.5">{nCenario}</Badge>}
           </Button>
         }
         acao={<>
-          {podeSalvar && <Button variant="outline" disabled={!esc} onClick={() => setPainel("salvar")}><Save /> Salvar em Cenários</Button>}
+          {podeSalvar && <Button variant="outline" disabled={!esc} onClick={() => setPainel("salvar")}><Save /> Salvar escala</Button>}
           <Button onClick={() => gerar(cenario, true)} disabled={carregando}>
             <RefreshCw className={cn(carregando && "animate-spin")} /> {edicoes ? "Gerar mantendo edições" : "Gerar escala"}
           </Button>
         </>}
         menu={[
-          { rotulo: "Cenários salvos", icone: FolderOpen, aoClicar: () => router.push("/cenarios") },
-          { rotulo: "Quem fez o quê nesta escala", icone: History, aoClicar: () => setPainel("historico") },
-          { rotulo: "Férias, afastamentos e pedidos", icone: TreePalm, aoClicar: () => setPainel("ausencias") },
-          { rotulo: "Exportar para Excel", icone: Download, aoClicar: () => esc && exportar(esc, titulo), desabilitado: !esc },
+          { rotulo: "Escalas salvas", icone: FolderOpen, aoClicar: () => router.push("/cenarios") },
+          { rotulo: "Quem fez o quê", icone: History, aoClicar: () => setPainel("historico") },
+          { rotulo: "Férias", icone: TreePalm, aoClicar: () => router.push("/ferias") },
+          { rotulo: "Pedidos de folga", icone: CalendarHeart, aoClicar: () => router.push("/pedidos") },
+          { rotulo: "Excel", icone: Download, aoClicar: () => esc && exportar(esc, titulo), desabilitado: !esc },
           { rotulo: "Imprimir", icone: Printer, aoClicar: imprimir, desabilitado: !esc },
-          { rotulo: edicoes ? `Descartar ${plural(edicoes, "edição", "edições")}` : "Descartar edições", icone: Undo2, desabilitado: !edicoes,
-            perigo: true, separar: true, aoClicar: () => aplicar({ ...cenario, travados: {} }) },
+          { rotulo: `Histórico de edições${edicoes ? ` (${edicoes})` : ""}`, icone: PencilLine, aoClicar: () => setPainel("edicoes"), desabilitado: !esc },
         ]}
       />
 
       {!salvoAqui && <SalvoSozinho em={rascunhoEm} podeSalvar={podeSalvar} pronto={!!esc && !carregando} descartar={descartar} />}
-      {erro && <Aviso tipo="erro">{erro}</Aviso>}
-      {esc && <div className="print:hidden"><Aviso itens={esc.avisos} /></div>}
+      {erro && !carregando && <Falha erro={erro} denovo={() => (falhouAoAbrir ? abrirAprovada() : gerar(cenario))} />}
+      {esc && <div className="print:hidden"><Aviso itens={esc.avisos.map((a) => <AvisoComSolucao key={a.tipo} aviso={a}
+        acao={a.tipo === "aprovar mês anterior" && abreNaEscala(anterior.ano, anterior.mes) && <Button size="sm" variant="outline" className="shrink-0 bg-background text-foreground" onClick={() => definir(anterior)}>Ir para {MESES[anterior.mes - 1].toLowerCase()} <ArrowRight /></Button>} />)} /></div>}
 
       {esc && <div className="print:hidden"><Indicadores esc={esc} abrirProblemas={() => setPainel("problemas")} irAoSetor={irAoSetor} /></div>}
 
@@ -225,14 +289,14 @@ export default function PaginaEscala() {
       ) : carregando ? <Carregando esqueleto texto="Montando a escala…" /> : !erro && <Vazio texto="Sem escala para este mês." />}
 
       <PainelCenario aberto={painel === "cenario"} fechar={() => setPainel("")} cenario={cenario} esc={esc} unidade={unidade} ano={ano} mes={mes}
-        unidades={unidades.map((u) => u.nome)} aplicar={aplicar} podeSalvar={podeSalvar} />
+        unidades={unidades} aplicar={aplicar} podeSalvar={podeSalvar} />
       {esc && <Problemas aberto={painel === "problemas"} fechar={() => setPainel("")} esc={esc} mostrar={mostrar} />}
       {esc && <SalvarDialog key={titulo} aberto={painel === "salvar"} fechar={() => { setPainel(""); lerAprovada(); }} esc={esc}
-        salvo={() => { aberta.current = true; guardarRascunho(unidade, ano, mes, { cenario, celulas: esc.celulas, aberta: true, intacta: true }); setRascunhoEm(""); setSalvoAqui(true); }} cenario={cenario} unidade={unidade} ano={ano} mes={mes} titulo={titulo} />}
+        salvo={(id) => { aberta.current = true; original.current = { cenario, celulas: JSON.stringify(esc.celulas), salva: id }; guardarRascunho(unidade, ano, mes, { cenario, celulas: esc.celulas, aberta: true, intacta: true, salva: id }); setSalva(id); setRascunhoEm(""); setSalvoAqui(true); }} cenario={cenario} unidade={unidade} ano={ano} mes={mes} titulo={titulo} />}
       {painel === "retomar" && <Retomar titulo={titulo} em={rascunhoEm} podeSalvar={podeSalvar} pronto={!!esc && !carregando}
         continuar={() => setPainel("")} salvar={() => setPainel("salvar")} descartar={descartar} />}
+      {esc && painel === "edicoes" && <HistoricoEdicoes cenario={cenario} esc={esc} fechar={() => setPainel("")} mostrar={mostrar} desfazer={desfazerEdicoes} />}
       {painel === "historico" && <HistoricoEscala unidade={unidade} ano={ano} mes={mes} fechar={() => setPainel("")} />}
-      <Ausencias aberto={painel === "ausencias"} fechar={() => setPainel("")} unidade={unidade} ano={ano} mes={mes} mudou={() => gerar(cenario)} />
     </div>
   );
 }
@@ -247,7 +311,7 @@ function SalvoSozinho({ em, podeSalvar, pronto, descartar }: Omit<AcoesRascunho,
     <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-950 print:hidden">
       <Check className="size-4 shrink-0 text-emerald-700" />
       <p className="flex-1 md:min-w-60"><b className="font-semibold">Alterações salvas <span className="max-md:hidden">automaticamente</span> às {horaDe(em)}.</b> <span className="md:hidden">Só você vê.</span><span className="max-md:hidden">Pode sair ou recarregar a página: elas continuam aqui, neste navegador, só para você.
-        {podeSalvar && " Para a equipe ver, use Salvar em Cenários."}</span></p>
+        {podeSalvar && " Para a equipe ver, clique em Salvar escala."}</span></p>
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="ghost" className={cn(confirmar && "text-destructive")} disabled={!pronto} onBlur={() => setConfirmar(false)}
           onClick={() => { if (confirmar) descartar(); setConfirmar(!confirmar); }}><Undo2 /> {confirmar ? "Confirmar: apagar alterações" : "Descartar"}</Button>
@@ -256,21 +320,21 @@ function SalvoSozinho({ em, podeSalvar, pronto, descartar }: Omit<AcoesRascunho,
   );
 }
 
-/** Ao entrar ou recarregar com alterações que não foram para Cenários: salvar, continuar ou recomeçar. */
+/** Ao entrar ou recarregar com alterações que não foram salvas: salvar, continuar ou recomeçar. */
 function Retomar({ titulo, em, podeSalvar, pronto, salvar, descartar, continuar }: AcoesRascunho & { titulo: string; continuar: () => void }) {
   const [confirmar, setConfirmar] = useState(false);
   return (
     <Dialog open onOpenChange={(o) => !o && continuar()}>
       <DialogContent className="sm:max-w-xl">
-        <DialogHeader><DialogTitle>{podeSalvar ? "Você tem alterações não salvas em Cenários" : "Suas alterações continuam aqui"}</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>{podeSalvar ? "Você tem alterações não salvas" : "Suas alterações continuam aqui"}</DialogTitle></DialogHeader>
         <div className="space-y-2 text-sm text-muted-foreground">
           <p>Nada se perdeu: o que você mudou em <b className="font-medium text-foreground">{titulo}</b> foi salvo automaticamente{em && ` em ${dataBR(new Date(em).toLocaleDateString("sv"))} às ${horaDe(em)}`}.</p>
-          <p>{podeSalvar ? "Por enquanto só você vê. Salve em Cenários para registrar com o seu nome, ou continue editando e salve depois." : "Só você vê estas alterações."}</p>
+          <p>{podeSalvar ? "Por enquanto só você vê. Salve para registrar com o seu nome, ou continue editando e salve depois." : "Só você vê estas alterações."}</p>
         </div>
         <DialogFooter>
           <Button variant="ghost" className="text-destructive sm:mr-auto" disabled={!pronto} onClick={() => (confirmar ? descartar() : setConfirmar(true))}>{confirmar ? "Confirmar: apagar" : "Descartar"}</Button>
           <Button variant={podeSalvar ? "outline" : "default"} onClick={continuar}>Continuar editando</Button>
-          {podeSalvar && <Button disabled={!pronto} onClick={salvar}><Save /> Salvar em Cenários</Button>}
+          {podeSalvar && <Button disabled={!pronto} onClick={salvar}><Save /> Salvar escala</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -278,6 +342,7 @@ function Retomar({ titulo, em, podeSalvar, pronto, salvar, descartar, continuar 
 }
 
 function Indicadores({ esc, abrirProblemas, irAoSetor }: { esc: Escala; abrirProblemas: () => void; irAoSetor: (setor: string) => void }) {
+  const { aparencia: { movimento: mov, usa_movimento } } = useSelecao();
   const erros = esc.problemas.filter((p) => p.nivel === "erro").length;
   const avisos = esc.problemas.length - erros;
   const deficitMin = somaDeficit(esc, "abaixo_do_minimo");
@@ -289,8 +354,8 @@ function Indicadores({ esc, abrirProblemas, irAoSetor }: { esc: Escala; abrirPro
   const verPior = pior && (pior[1].abaixo_do_minimo || pior[1].abaixo_da_demanda)
     ? () => irAoSetor(pior[0]) : undefined;
   const itens = [
-    { rotulo: "Pessoas", valor: esc.pessoas.length, sub: `${esc.pessoas.filter((p) => p.origem !== "cadastro").length} do cenário` },
-    { rotulo: "Movimento previsto", valor: mes.some((d) => d.pedidos != null) ? num(pedidos) : "—", sub: `${plural(mes.filter((d) => d.nivel === "Pico").length, "dia", "dias")} de pico` },
+    { rotulo: "Pessoas", valor: esc.pessoas.length, sub: `${esc.pessoas.filter((p) => p.origem !== "cadastro").length} dos ajustes` },
+    ...(usa_movimento ? [{ rotulo: `Previsão de ${mov}`, valor: mes.some((d) => d.pedidos != null) ? num(pedidos) : "—", sub: `${plural(mes.filter((d) => d.nivel === "Pico").length, "dia", "dias")} de pico` }] : []),
     { rotulo: "Irregularidades", valor: erros, sub: `${plural(avisos, "aviso", "avisos")} para conferir`, ruim: erros > 0, alerta: true, aoClicar: esc.problemas.length ? abrirProblemas : undefined },
     ...(esc.custos ? [{ rotulo: "Pagas em dobro", valor: esc.custos.convocacoes + esc.custos.feriados_trabalhados,
       sub: `${esc.custos.feriados_trabalhados} em feriado · ${esc.custos.horas_noturnas}h noturnas`,
@@ -317,6 +382,7 @@ function Indicadores({ esc, abrirProblemas, irAoSetor }: { esc: Escala; abrirPro
 
 // ------------------------------------------------------------------ grade
 function Legenda() {
+  const { aparencia } = useSelecao();
   const amostra = (e: string) => <span className={cn("inline-flex h-4 w-6 items-center justify-center rounded-sm", ESTADO[e].classe)}>{ESTADO[e].rotulo}</span>;
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-4 py-2 text-xs text-muted-foreground print:px-1 print:py-1 print:text-[9px]">
@@ -329,11 +395,11 @@ function Legenda() {
         <PopoverTrigger render={<button type="button" className="flex items-center gap-1 rounded px-1 hover:text-foreground print:hidden"><Info className="size-3.5" />Legenda</button>} />
         <PopoverContent align="start" className="w-72 space-y-1.5 text-xs">
           <div className="flex items-center gap-2">{amostra("O")}Em outra unidade (remanejamento)</div>
-          <div className="flex items-center gap-2"><span className="h-3 w-6 rounded-sm bg-orange-100" />Dia de pico</div>
+          {aparencia.usa_movimento && <div className="flex items-center gap-2"><span className="h-3 w-6 rounded-sm bg-orange-100" />Dia de pico</div>}
           <div className="flex items-center gap-2"><span className="h-3 w-6 rounded-sm bg-muted" />Fim de semana</div>
           <div className="flex items-center gap-2"><span className="flex w-6 justify-center"><span className="size-2 rounded-full bg-marca-escura" /></span>Feriado, ponto facultativo ou data comercial</div>
           <div className="flex items-center gap-2"><span className="flex w-6 justify-center"><span className="size-2.5 rounded-sm ring-2 ring-red-500" /></span>Irregularidade (passe o mouse)</div>
-          <div className="flex items-center gap-2"><span className="h-2 w-6 rounded-sm bg-gradient-to-r from-orange-100 to-orange-500" />Movimento previsto (mais escuro = mais forte)</div>
+          {aparencia.usa_movimento && <div className="flex items-center gap-2"><span className="h-2 w-6 rounded-sm bg-gradient-to-r from-orange-100 to-orange-500" />Previsão de {aparencia.movimento} (mais escuro = mais forte)</div>}
           <div className="border-t pt-1.5">Na linha do setor: <b className="text-emerald-700">verde</b> coberto, <b className="text-amber-700">âmbar</b> abaixo da demanda, <b className="text-red-700">vermelho</b> abaixo do mínimo.</div>
         </PopoverContent>
       </Popover>
@@ -342,6 +408,7 @@ function Legenda() {
 }
 
 function Grade({ esc, editar, destaque }: { esc: Escala; editar: (p: Pessoa, d: string, novo: string) => void; destaque: Destaque }) {
+  const { movimento } = useSelecao().aparencia;
   const dias = esc.dias.filter((d) => d.no_mes);
   const [recolhidos, setRecolhidos] = useState<Set<string>>(new Set());
   const setores = useMemo(() => setoresDe(esc), [esc]);
@@ -375,10 +442,10 @@ function Grade({ esc, editar, destaque }: { esc: Escala; editar: (p: Pessoa, d: 
             </tr>
             {temDemanda && (
               <tr>
-                <th className="sticky left-0 z-30 border-b bg-background px-2 text-left text-[10px] md:px-3 print:px-1! print:text-[8px] font-normal text-muted-foreground">Movimento previsto</th>
+                <th className="sticky left-0 z-30 border-b bg-background px-2 text-left text-[10px] md:px-3 print:px-1! print:text-[8px] font-normal text-muted-foreground">Previsão de {movimento}</th>
                 {dias.map((d) => (
                   <th key={d.data} className="border-b border-l p-0.5"
-                    title={d.fechado ? "Sem expediente" : `${dataBR(d.data)}: movimento previsto ${num(d.pedidos)}${d.real != null ? ` · real ${num(d.real)}` : ""}`}>
+                    title={d.fechado ? "Sem expediente" : `${dataBR(d.data)}: previsão de ${movimento} ${num(d.pedidos)}${d.real != null ? ` · real ${num(d.real)}` : ""}`}>
                     <div className={cn("h-2 rounded-sm print:h-1", d.fechado && "bg-red-200")}
                       style={d.fechado || d.pedidos == null ? undefined : { backgroundColor: `rgb(234 88 12 / ${calor(d.pedidos)})` }} />
                   </th>
@@ -421,7 +488,10 @@ function Grade({ esc, editar, destaque }: { esc: Escala; editar: (p: Pessoa, d: 
                           <span className="truncate font-medium print:whitespace-normal"
                             title={[`${p.cargo ?? ""} · turno ${p.turno.nome}`, r && `Domingos de folga: ${r.domingos_folga}/${r.domingos}`, r && `Feriados trabalhados: ${r.feriados_trabalhados}`,
                               p.sexo == null && "Sexo não informado: segue a regra de domingo das mulheres"].filter(Boolean).join("\n")}>{p.nome}</span>
-                          {p.turno.regime && <span title={`Turno ${p.turno.nome}`} className="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground print:text-[8px]">{p.turno.regime}</span>}
+                          {p.turno.rodizio && <span title={`Reveza o horário: ${p.turno.nome}`} className="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground print:text-[8px]">⇄</span>}
+                          {p.turno.regime && <span title={`Turno ${p.turno.nome}`} className="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground print:hidden">{p.turno.regime}</span>}
+                          {/* no papel não dá para passar o mouse: o horário vai ao lado do nome (quem reveza já tem a hora em cada dia) */}
+                          {!p.turno.rodizio && <span className="hidden text-[8px] text-muted-foreground print:inline">{p.turno.nome.replace(/^Seg-dom /i, "")}</span>}
                           {semDomingo && <span className="print:hidden" title={`Nenhum domingo de folga no mês (0/${r.domingos})`}><CalendarX2 className="size-3.5 text-red-600" /></span>}
                           {geral && <span className="print:hidden" title={geral.join("\n")}><CircleAlert className="size-3.5 text-red-600" /></span>}
                         </div>
@@ -431,8 +501,8 @@ function Grade({ esc, editar, destaque }: { esc: Escala; editar: (p: Pessoa, d: 
                         const e = esc.celulas[p.id]?.[d.data] ?? "T";
                         return (
                           <td key={d.data} className={cn("h-7 border-b border-l p-0 text-center print:h-auto", fundoDia(d))}>
-                            <Celula id={`cel-${p.id}-${d.data}`} estado={e} msg={probs.get(`${p.nome}|${d.data}`)}
-                              titulo={[`${dataBR(d.data)} · ${ESTADO[e]?.titulo}`, d.data_especial].filter(Boolean).join("\n")}
+                            <Celula id={`cel-${p.id}-${d.data}`} estado={e} entrada={p.horarios?.[d.data]?.[0]} msg={probs.get(`${p.nome}|${d.data}`)}
+                              titulo={[`${dataBR(d.data)} · ${ESTADO[e]?.titulo}`, "TC".includes(e) && p.horarios?.[d.data]?.join(" às "), d.data_especial].filter(Boolean).join("\n")}
                               destacada={destaque?.pessoa === p.nome && destaque.data === d.data}
                               escolher={(novo) => editar(p, d.data, novo)} />
                           </td>
@@ -450,13 +520,24 @@ function Grade({ esc, editar, destaque }: { esc: Escala; editar: (p: Pessoa, d: 
                     const cor = !c ? "" : c.escalados < c.minimo ? "bg-red-100 font-semibold text-red-800" : c.escalados < c.necessario ? "bg-amber-50 font-medium text-amber-800" : "text-emerald-700";
                     return (
                       <td key={d.data} className={cn("border-b border-l px-0 text-center tabular-nums", cor)}
-                        title={c ? [`${dataBR(d.data)}: ${c.escalados} escalados`, `mínimo ${c.minimo}`, `necessários ${c.necessario} pelo movimento`].join("\n") : undefined}>
+                        title={c ? [`${dataBR(d.data)}: ${c.escalados} escalados`, `mínimo ${c.minimo}`, `necessários ${c.necessario}`].join("\n") : undefined}>
                         {c?.escalados ?? ""}
                       </td>
                     );
                   })}
                   <td colSpan={2} className="md:sticky md:right-0 print:static! z-10 border-b border-l bg-background" />
                 </tr>,
+                ...esc.turnos_dia.filter((t) => dias.some((d) => cob[d.data]?.turnos?.[t.id]?.minimo)).map((t) => (
+                  <tr key={`t-${setor}-${t.id}`}>
+                    <td title={`${t.inicio} às ${t.fim}`} className="sticky left-0 z-10 border-b bg-background px-2 py-1 pl-4 text-muted-foreground md:px-3 md:pl-6 print:px-1! print:py-0">{t.nome}</td>
+                    {dias.map((d) => {
+                      const c = cob[d.data]?.turnos?.[t.id];
+                      return <td key={d.data} title={c && `${dataBR(d.data)}, ${t.nome}: ${c.escalados} escalados\nmínimo ${c.minimo}`}
+                        className={cn("border-b border-l px-0 text-center tabular-nums", c && (c.escalados < c.minimo ? "bg-red-100 font-semibold text-red-800" : "text-emerald-700"))}>{c?.escalados ?? ""}</td>;
+                    })}
+                    <td colSpan={2} className="md:sticky md:right-0 print:static! z-10 border-b border-l bg-background" />
+                  </tr>
+                )),
               ];
             })}
           </tbody>
@@ -467,12 +548,14 @@ function Grade({ esc, editar, destaque }: { esc: Escala; editar: (p: Pessoa, d: 
 }
 
 /** Célula da grade. T, F e C abrem um popover para escolher; com a célula em foco, as teclas T, F e C trocam direto. */
-function Celula({ id, estado, msg, titulo, destacada, escolher }: {
+function Celula({ id, estado, entrada, msg, titulo, destacada, escolher }: {
+  /** Só de quem reveza horário: a hora em que entra no dia. */
+  entrada?: string;
   id: string; estado: string; msg?: string[]; titulo: string; destacada: boolean; escolher: (novo: string) => void;
 }) {
   const visual = (
     <div className={cn("mx-auto flex h-6 w-8 items-center justify-center rounded-sm print:h-4 print:w-auto print:rounded-none print:ring-0!", ESTADO[estado]?.classe, msg && "ring-2 ring-red-500", destacada && "ring-2 ring-sky-500 ring-offset-1")}>
-      {ESTADO[estado]?.rotulo}
+      {estado === "T" && entrada ? <span className="text-[10px] text-muted-foreground">{entrada.endsWith(":00") ? `${+entrada.slice(0, 2)}h` : entrada}</span> : ESTADO[estado]?.rotulo}
     </div>
   );
   const dica = [titulo, ...(msg ?? [])].join("\n");
@@ -506,22 +589,21 @@ function semContratacao(c: Cenario, i: number): Cenario {
     ...c,
     contratacoes: c.contratacoes.filter((_, j) => j !== i),
     travados: Object.fromEntries(Object.entries(c.travados).flatMap(([id, v]) => { const n = novoId(id); return n ? [[n, v]] : []; })),
+    antes: Object.fromEntries(Object.entries(c.antes ?? {}).flatMap(([id, v]) => { const n = novoId(id); return n ? [[n, v]] : []; })),
     escala_12x36: c.escala_12x36 && { ...c.escala_12x36, pessoas: c.escala_12x36.pessoas.flatMap((id) => novoId(id) ?? []) },
   };
 }
 
 function PainelCenario({ aberto, fechar, cenario, esc, unidade, ano, mes, unidades, aplicar, podeSalvar }: {
-  aberto: boolean; fechar: () => void; cenario: Cenario; esc: Escala | null; unidade: string; ano: number; mes: number; unidades: string[]; aplicar: (c: Cenario, salvar?: boolean) => void; podeSalvar: boolean;
+  aberto: boolean; fechar: () => void; cenario: Cenario; esc: Escala | null; unidade: string; ano: number; mes: number; unidades: Unidade[]; aplicar: (c: Cenario, salvar?: boolean) => void; podeSalvar: boolean;
 }) {
-  const { usuario, todasUnidades } = useSelecao();
-  const [expediente, setExpediente] = useState<Expediente>({});
   const [colabs, setColabs] = useState<Colab[]>([]);
   const [rasc, setRasc] = useState<Cenario>(cenario);
   // Ao abrir (ou se o cenário mudar por fora), o rascunho recomeça do cenário aplicado.
   const [visto, setVisto] = useState({ aberto, cenario });
   if (visto.aberto !== aberto || visto.cenario !== cenario) {
     setVisto({ aberto, cenario });
-    if (aberto) { setRasc(cenario); setExpediente({}); }
+    if (aberto) setRasc(cenario);
   }
   const setores = esc ? [...new Set([...Object.keys(esc.minimo), ...esc.pessoas.map((p) => p.setor)])].filter(Boolean) : [];
   const ini = `${ano}-${String(mes).padStart(2, "0")}-01`;
@@ -530,31 +612,18 @@ function PainelCenario({ aberto, fechar, cenario, esc, unidade, ano, mes, unidad
   const [novoRem, setNovoRem] = useState({ colaborador: "", destino: unidade, inicio: ini, fim });
   useEffect(() => { if (aberto && !colabs.length) api<Colab[]>("/colaboradores").then(setColabs); }, [aberto, colabs.length]);
   // A partir de dez/2027 a lei já exige 40h (dezembro troca na semana de 16/12): não há escolha.
-  const padrao40 = !!esc?.regras.jornada_40;  // Configurações → Preferências
+  const padrao40 = !!esc?.regras.jornada_40;  // Horas e intervalos
   const obrigatoria = ano * 12 + mes >= JORNADA_40H_DESDE.ano * 12 + JORNADA_40H_DESDE.mes;
   const n = contarCenario(rasc);
   const setorNovo = novaContr.setor || setores[0];
-  const [salvando, setSalvando] = useState(false);
-  // O expediente vale para várias unidades, então é gravado à parte, antes de gerar a escala.
-  async function confirmar(salvar: boolean) {
-    setSalvando(true);
-    try {
-      if (Object.keys(expediente).length) await api("/expediente", { metodo: "PUT", corpo: expediente });
-      aplicar(rasc, salvar);
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      setSalvando(false);
-    }
-  }
   const semSexo = rasc.contratacoes.filter((c) => !c.sexo).length;
 
   return (
     <Dialog open={aberto} onOpenChange={(o) => !o && fechar()}>
       <DialogContent className="flex h-[min(88vh,46rem)] flex-col sm:max-w-3xl">
-        <DialogHeader><DialogTitle className="text-base">Cenário {n > 0 && <Badge variant="secondary" className="ml-1">{plural(n, "alteração", "alterações")}</Badge>}</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle className="text-base">Ajustes do mês {n > 0 && <Badge variant="secondary" className="ml-1">{plural(n, "alteração", "alterações")}</Badge>}</DialogTitle></DialogHeader>
         <div className="-mx-4 min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pb-2">
-          <Aviso tipo="info"><b>Vale só para {unidade}, {MESES[mes - 1].toLowerCase()} de {ano}.</b> É simulação: nada aqui altera o cadastro. O que vale para todas as unidades fica em Configurações.</Aviso>
+          <Aviso tipo="info"><b>Vale só para {unidade}, {MESES[mes - 1].toLowerCase()} de {ano}.</b> A equipe e as regras não mudam.</Aviso>
           <div className="flex items-center justify-between gap-2 text-sm">
             <span className="flex items-center gap-1">Jornada semanal
               <InfoTip>{obrigatoria ? "A partir de 16/12/2027 a jornada máxima é 40h por semana (EC 141/2026)." : "42h por semana até 15/12/2027 (EC 141/2026). Escolha 40h para montar já na regra final."}</InfoTip>
@@ -569,7 +638,6 @@ function PainelCenario({ aberto, fechar, cenario, esc, unidade, ano, mes, unidad
               <TabsTrigger value="remanejar">Remanejar{rasc.remanejamentos.length > 0 && ` (${rasc.remanejamentos.length})`}</TabsTrigger>
               <TabsTrigger value="12x36">12x36{rasc.escala_12x36?.pessoas.length ? ` (${rasc.escala_12x36.pessoas.length})` : ""}</TabsTrigger>
               <TabsTrigger value="minimos">Mínimos{Object.keys(rasc.minimos).length > 0 && ` (${Object.keys(rasc.minimos).length})`}</TabsTrigger>
-              {usuario && usuario.papel !== "gestora" && <TabsTrigger value="expediente">Expediente</TabsTrigger>}
             </TabsList>
             <TabsContent value="contratar" className="space-y-2 pt-2">
               <p className="flex items-center gap-1 text-xs text-muted-foreground">Pessoas fictícias somadas ao setor
@@ -609,11 +677,13 @@ function PainelCenario({ aberto, fechar, cenario, esc, unidade, ano, mes, unidad
                   <Button size="icon-xs" variant="ghost" aria-label="Remover" onClick={() => setRasc({ ...rasc, remanejamentos: rasc.remanejamentos.filter((_, j) => j !== i) })}><X /></Button>
                 </div>
               ))}
+              <span className="block text-sm font-medium">Quem</span>
               <SeletorColaborador colabs={colabs} valor={novoRem.colaborador} aoMudar={(v) => setNovoRem({ ...novoRem, colaborador: v })} />
-              <Escolha rotulo="Destino" valor={novoRem.destino} aoMudar={(v) => setNovoRem({ ...novoRem, destino: v })} opcoes={unidades.map((u) => ({ valor: u, rotulo: `para ${u}` }))} />
+              <span className="block text-sm font-medium">Vai para</span>
+              <SeletorUnidade rotulo="Unidade de destino" className="w-full" unidades={unidades} valor={novoRem.destino} aoMudar={(v) => setNovoRem({ ...novoRem, destino: v })} />
               <div className="grid grid-cols-2 gap-2">
-                <Input type="date" aria-label="Início" value={novoRem.inicio} onChange={(e) => setNovoRem({ ...novoRem, inicio: e.target.value })} />
-                <Input type="date" aria-label="Fim" value={novoRem.fim} onChange={(e) => setNovoRem({ ...novoRem, fim: e.target.value })} />
+                <label className="grid gap-1 text-sm font-medium">De<Input type="date" value={novoRem.inicio} onChange={(e) => setNovoRem({ ...novoRem, inicio: e.target.value })} /></label>
+                <label className="grid gap-1 text-sm font-medium">Até<Input type="date" value={novoRem.fim} onChange={(e) => setNovoRem({ ...novoRem, fim: e.target.value })} /></label>
               </div>
               <Button variant="outline" className="w-full" disabled={!novoRem.colaborador}
                 onClick={() => setRasc({ ...rasc, remanejamentos: [...rasc.remanejamentos, novoRem] })}><Plus /> Adicionar</Button>
@@ -622,12 +692,9 @@ function PainelCenario({ aberto, fechar, cenario, esc, unidade, ano, mes, unidad
               <Seletor12x36 valor={rasc.escala_12x36 ?? padrao12x36(esc?.regras)} pessoas={esc?.pessoas ?? []} unidade={unidade} setores={setores}
                 aoMudar={(v) => setRasc({ ...rasc, escala_12x36: v })} />
             </TabsContent>
-            <TabsContent value="expediente" className="pt-2">
-              <SeletorExpediente ini={ini} fim={fim} unidades={todasUnidades} valor={expediente} aoMudar={setExpediente} />
-            </TabsContent>
             <TabsContent value="minimos" className="space-y-2 pt-2">
               <p className="flex items-center gap-1 text-xs text-muted-foreground">Pessoas por dia, só nesta simulação
-                <InfoTip>Vazio usa o mínimo de Configurações (por dia da semana). Um número aqui vale para todos os dias do mês. O mínimo nunca é reduzido sozinho: se faltar gente, a escala mostra o déficit.</InfoTip>
+                <InfoTip>Vazio usa a página Mínimo de pessoas. Um número aqui vale para todos os dias do mês. O mínimo nunca é reduzido sozinho: se faltar gente, a escala mostra o déficit.</InfoTip>
               </p>
               {setores.map((s) => (
                 <label key={s} className="flex items-center justify-between gap-2 text-sm">
@@ -644,158 +711,12 @@ function PainelCenario({ aberto, fechar, cenario, esc, unidade, ano, mes, unidad
         </div>
         <DialogFooter className="max-sm:grid max-sm:grid-cols-2 sm:items-center">
           <Button variant="ghost" className="max-sm:order-last max-sm:col-span-2 sm:mr-auto" disabled={!contarCenario(cenario) && !n}
-            onClick={() => aplicar({ ...CENARIO_VAZIO, travados: cenario.travados })}>Limpar cenário</Button>
-          {podeSalvar && <Button variant="outline" disabled={semSexo > 0 || salvando} onClick={() => confirmar(true)}><Save /> Aplicar e salvar</Button>}
-          <Button className={cn(!podeSalvar && "max-sm:col-span-2")} disabled={semSexo > 0 || salvando} onClick={() => confirmar(false)}>Aplicar e gerar</Button>
+            onClick={() => aplicar({ ...CENARIO_VAZIO, travados: cenario.travados, antes: cenario.antes })}>Limpar ajustes</Button>
+          {podeSalvar && <Button variant="outline" disabled={semSexo > 0} onClick={() => aplicar(rasc, true)}><Save /> Aplicar e salvar</Button>}
+          <Button className={cn(!podeSalvar && "max-sm:col-span-2")} disabled={semSexo > 0} onClick={() => aplicar(rasc)}>Aplicar e gerar</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  );
-}
-
-/** Escolhe um colaborador: busca pelo nome ou abre a unidade (todas começam fechadas). */
-function SeletorColaborador({ colabs, valor, aoMudar }: { colabs: Colab[]; valor: string; aoMudar: (id: string) => void }) {
-  const [aberto, setAberto] = useState(false);
-  const [busca, setBusca] = useState("");
-  const [abertas, setAbertas] = useState<Set<string>>(new Set());
-  const norm = (s: string) => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
-  const filtrados = busca ? colabs.filter((c) => norm(c.nome).includes(norm(busca))) : colabs;
-  const SEM_UN = "Sem unidade";
-  const un = (c: Colab) => c.unidade || SEM_UN;
-  const grupos = [...new Set(filtrados.map(un))].sort((a, b) => Number(a === SEM_UN) - Number(b === SEM_UN) || a.localeCompare(b));
-  const escolhido = colabs.find((c) => c.id === valor);
-  const alternar = (u: string) => setAbertas((a) => { const n = new Set(a); if (n.has(u)) n.delete(u); else n.add(u); return n; });
-  return (
-    <Popover open={aberto} onOpenChange={(a) => { setAberto(a); if (!a) setBusca(""); }}>
-      <PopoverTrigger render={
-        <button type="button" className="flex h-8 w-full items-center justify-between gap-2 rounded-lg border border-input px-2.5 text-left text-sm">
-          {escolhido ? <span className="truncate">{escolhido.nome} <span className="text-muted-foreground">· {un(escolhido)} · {escolhido.setor}</span></span>
-            : <span className="text-muted-foreground">Escolha quem vai</span>}
-          <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
-        </button>} />
-      <PopoverContent align="start" className="w-(--anchor-width) min-w-72 gap-0 p-0">
-        <div className="flex items-center gap-2 border-b px-2.5">
-          <Search className="size-4 text-muted-foreground" />
-          <input autoFocus value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar pelo nome…"
-            className="h-9 flex-1 bg-transparent text-sm outline-none" />
-        </div>
-        <div className="max-h-72 overflow-y-auto p-1">
-          {!grupos.length && <p className="px-2 py-3 text-center text-sm text-muted-foreground">Ninguém com esse nome.</p>}
-          {grupos.map((u) => {
-            const lista = filtrados.filter((c) => un(c) === u);
-            const visivel = !!busca || abertas.has(u);
-            return (
-              <div key={u}>
-                <button type="button" onClick={() => alternar(u)} aria-expanded={visivel}
-                  className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-sm font-medium hover:bg-muted">
-                  <ChevronRight className={cn("size-3.5 transition-transform", visivel && "rotate-90")} />
-                  {u}<span className="ml-auto text-xs font-normal text-muted-foreground">{lista.length}</span>
-                </button>
-                {visivel && lista.map((c) => (
-                  <button key={c.id} type="button" onClick={() => { aoMudar(c.id); setAberto(false); setBusca(""); }}
-                    className={cn("flex w-full items-center gap-2 rounded-md py-1 pr-2 pl-7 text-left text-sm hover:bg-muted", c.id === valor && "bg-muted")}>
-                    <span className="truncate">{c.nome}</span>
-                    <span className="ml-auto shrink-0 text-xs text-muted-foreground">{c.setor}</span>
-                    {c.id === valor && <Check className="size-3.5 shrink-0 text-primary" />}
-                  </button>
-                ))}
-              </div>
-            );
-          })}
-        </div>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-// ------------------------------------------------------------------ férias e afastamentos
-const PEDIDO = "Pedido de folga";
-type Ausencia = { id: number; colaborador: string; nome: string; unidade: string; setor: string; inicio: string; fim: string; tipo: string; fonte: string };
-
-/** Férias e afastamentos da unidade. */
-function Ausencias({ aberto, fechar, unidade, ano, mes, mudou }: {
-  aberto: boolean; fechar: () => void; unidade: string; ano: number; mes: number; mudou: () => void;
-}) {
-  const ini = `${ano}-${String(mes).padStart(2, "0")}-01`;
-  const [lista, setLista] = useState<Ausencia[]>([]);
-  const [tipos, setTipos] = useState<string[]>([]);
-  const [colabs, setColabs] = useState<Colab[]>([]);
-  const [nova, setNova] = useState({ colaborador: "", tipo: "Férias", inicio: ini, fim: ini });
-  const [remover, setRemover] = useState<Ausencia | null>(null);
-  const atualizar = useCallback(() => api<{ itens: Ausencia[]; tipos: string[] }>(`/indisponibilidades?unidade=${encodeURIComponent(unidade)}`)
-    .then((r) => { setLista(r.itens); setTipos(r.tipos); }), [unidade]);
-  useEffect(() => {
-    if (!aberto) return;
-    atualizar();
-    api<Colab[]>(`/colaboradores?unidade=${encodeURIComponent(unidade)}`).then(setColabs);
-  }, [aberto, atualizar, unidade]);
-
-  async function adicionar() {
-    try {
-      await api("/indisponibilidades", { corpo: nova });
-      toast.success("Lançamento salvo");
-      setNova({ ...nova, colaborador: "" });
-      atualizar();
-      mudou();
-    } catch (e) {
-      toast.error((e as Error).message);
-    }
-  }
-  async function confirmarRemocao() {
-    if (!remover) return;
-    await api(`/indisponibilidades/${remover.id}`, { metodo: "DELETE" });
-    setRemover(null);
-    atualizar();
-    mudou();
-  }
-
-  return (
-    <Sheet open={aberto} onOpenChange={(o) => !o && fechar()}>
-      <SheetContent className="flex w-full flex-col gap-0 max-sm:data-[side=right]:w-full sm:max-w-md">
-        <SheetHeader><SheetTitle>Férias, afastamentos e pedidos · {unidade}</SheetTitle></SheetHeader>
-        <div className="flex-1 space-y-4 overflow-y-auto px-4 pb-4">
-          <section className="space-y-2">
-            <h3 className="text-sm font-medium">Novo lançamento</h3>
-            <SeletorColaborador colabs={colabs} valor={nova.colaborador} aoMudar={(v) => setNova({ ...nova, colaborador: v })} />
-            <Escolha rotulo="Tipo" valor={nova.tipo} aoMudar={(v) => setNova({ ...nova, tipo: v })} opcoes={tipos.map((x) => ({ valor: x, rotulo: x }))} />
-            {nova.tipo === PEDIDO && <p className="text-xs text-muted-foreground">Pedido é preferência: o motor tenta dar a folga, mas cede se o setor ficar descoberto (aparece como aviso).</p>}
-            <div className="grid grid-cols-2 gap-2">
-              <label className="space-y-0.5 text-xs text-muted-foreground">De
-                <Input type="date" value={nova.inicio} onChange={(e) => setNova({ ...nova, inicio: e.target.value, fim: nova.fim < e.target.value ? e.target.value : nova.fim })} />
-              </label>
-              <label className="space-y-0.5 text-xs text-muted-foreground">Até
-                <Input type="date" value={nova.fim} min={nova.inicio} onChange={(e) => setNova({ ...nova, fim: e.target.value })} />
-              </label>
-            </div>
-            <Button className="w-full" disabled={!nova.colaborador || !nova.inicio || !nova.fim} onClick={adicionar}><Plus /> Lançar</Button>
-          </section>
-          <section className="space-y-1">
-            <h3 className="text-sm font-medium">Lançados ({lista.length})</h3>
-            {!lista.length && <p className="text-sm text-muted-foreground">Nenhuma férias ou afastamento em andamento ou previsto.</p>}
-            {lista.map((a) => (
-              <div key={a.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
-                {a.fonte === "pedido" ? <CalendarHeart className="size-4 shrink-0 text-sky-600" /> : <TreePalm className="size-4 shrink-0 text-slate-500" />}
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium">{a.nome}</div>
-                  <div className="text-xs text-muted-foreground">{a.tipo} · {dataBR(a.inicio)} a {dataBR(a.fim)}</div>
-                </div>
-                <Button size="icon-sm" variant="ghost" aria-label="Remover" className="text-muted-foreground hover:text-destructive" onClick={() => setRemover(a)}><Trash2 /></Button>
-              </div>
-            ))}
-          </section>
-        </div>
-        <Dialog open={!!remover} onOpenChange={(o) => !o && setRemover(null)}>
-          <DialogContent>
-            <DialogHeader><DialogTitle>Remover lançamento?</DialogTitle></DialogHeader>
-            <p className="text-sm text-muted-foreground">{remover?.tipo} de {remover?.nome}, de {remover && dataBR(remover.inicio)} a {remover && dataBR(remover.fim)}. A escala é montada de novo.</p>
-            <DialogFooter>
-              <Button variant="ghost" onClick={() => setRemover(null)}>Cancelar</Button>
-              <Button variant="destructive" onClick={confirmarRemocao}>Remover</Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      </SheetContent>
-    </Sheet>
   );
 }
 
@@ -816,7 +737,7 @@ function ComoResolver({ problemas }: { problemas: Problema[] }) {
           {tipos.map(([regra, n]) => (
             <div key={regra}>
               <dt className="font-medium">{regra} <span className="text-xs font-normal text-muted-foreground">× {n}</span></dt>
-              <dd className="text-xs text-muted-foreground">{COMO_RESOLVER[regra] ?? "Confira com o DP."}</dd>
+              <dd className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground"><span className="min-w-48 flex-1">{COMO_RESOLVER[regra] ?? "Confira com o DP."}</span><Resolver tipo={regra} /></dd>
             </div>
           ))}
         </dl>
@@ -881,7 +802,7 @@ function Problemas({ aberto, fechar, esc, mostrar }: { aberto: boolean; fechar: 
 
 // ------------------------------------------------------------------ salvar e exportação
 function SalvarDialog({ aberto, fechar, salvo, esc, cenario, unidade, ano, mes, titulo }: {
-  aberto: boolean; fechar: () => void; salvo: () => void; esc: Escala; cenario: Cenario; unidade: string; ano: number; mes: number; titulo: string;
+  aberto: boolean; fechar: () => void; salvo: (id: number) => void; esc: Escala; cenario: Cenario; unidade: string; ano: number; mes: number; titulo: string;
 }) {
   const [nome, setNome] = useState(titulo);
   const [aprovar, setAprovar] = useState(false);
@@ -901,23 +822,23 @@ function SalvarDialog({ aberto, fechar, salvo, esc, cenario, unidade, ano, mes, 
   async function gravar() {
     const { id } = await api<{ id: number }>("/simulacoes", { corpo: { nome, unidade, ano, mes, cenario, celulas: esc.celulas, resumo: resumoDe(esc) } });
     if (aprovar) await api(`/simulacoes/${id}/base`, { metodo: "POST" });
-    toast.success(aprovar ? "Escala aprovada para o mês" : `Cenário salvo na pasta de ${unidade}`);
-    salvo();
+    toast.success(aprovar ? "Escala aprovada para o mês" : `Escala salva na pasta de ${unidade}`);
+    salvo(id);
     fechar();
   }
   return (
     <Dialog open={aberto} onOpenChange={(o) => !o && fechar()}>
       <DialogContent>
-        <DialogHeader><DialogTitle>Salvar em Cenários</DialogTitle></DialogHeader>
-        <Input aria-label="Nome do cenário" value={nome} onChange={(e) => setNome(e.target.value)} />
+        <DialogHeader><DialogTitle>Salvar escala</DialogTitle></DialogHeader>
+        <Input aria-label="Nome da escala" value={nome} onChange={(e) => setNome(e.target.value)} />
         <label className="flex items-start gap-2 text-sm">
           <Checkbox checked={aprovar} onCheckedChange={(v) => setAprovar(!!v)} className="mt-0.5" />
           <span>Aprovar como escala do mês
-            <span className="block text-xs text-muted-foreground">Substitui a aprovada anterior e passa a emendar o mês seguinte (dias seguidos e domingos).</span>
+            <span className="block text-xs text-muted-foreground">Substitui a aprovada anterior. A contagem de dias seguidos e domingos do mês seguinte continua dela.</span>
             {aprovar && erros > 0 && <span className="block text-xs text-amber-700">Atenção: a escala tem {plural(erros, "irregularidade", "irregularidades")}.</span>}
           </span>
         </label>
-        <p className="text-xs text-muted-foreground">Fica registrada no sistema como feita por <b className="font-medium text-foreground">{usuario?.nome}</b>, em Cenários salvos, na pasta de {unidade}, com as folgas da grade. Dali dá para abrir ou replicar para outras unidades.</p>
+        <p className="text-xs text-muted-foreground">Fica registrada no sistema como feita por <b className="font-medium text-foreground">{usuario?.nome}</b>, em Escalas salvas, na pasta de {unidade}, com as folgas da grade. Dali dá para abrir ou copiar para outras unidades.</p>
         <DialogFooter><Button onClick={salvar} disabled={!nome || ocupado}>{aprovar ? "Salvar e aprovar" : "Salvar"}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
@@ -929,12 +850,12 @@ async function exportar(esc: Escala, titulo: string) {
   const nomeEstado: Record<string, string> = { T: "", F: "FOLGA", C: "CONVOCADO", X: "FÉRIAS/AFAST.", O: "OUTRA UNIDADE", L: "SEM EXPEDIENTE" };
   const linhas = [["Colaborador", "Setor", ...dias.map((d) => `${dataBR(d.data)} ${DIAS[d.dsem]}`), "Folgas", "Domingos de folga"]];
   for (const p of esc.pessoas) {
-    linhas.push([p.nome, p.setor, ...dias.map((d) => nomeEstado[esc.celulas[p.id][d.data]] ?? ""), String(esc.resumo[p.id]?.folgas ?? ""), String(esc.resumo[p.id]?.domingos_folga ?? "")]);
+    linhas.push([p.nome, p.setor, ...dias.map((d) => nomeEstado[esc.celulas[p.id][d.data]] || p.horarios?.[d.data]?.join("-") || ""), String(esc.resumo[p.id]?.folgas ?? ""), String(esc.resumo[p.id]?.domingos_folga ?? "")]);
   }
-  const r = await fetch("/api/exportar-xlsx", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ titulo, linhas }) });
-  if (!r.ok) return toast.error("Não foi possível gerar a planilha.");
+  const planilha = await apiArquivo("/exportar-xlsx", { titulo, linhas }).catch((e) => { toast.error("A planilha não foi gerada.", { description: (e as Error).message }); });
+  if (!planilha) return;
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(await r.blob());
+  a.href = URL.createObjectURL(planilha);
   a.download = `escala ${titulo}.xlsx`;
   a.click();
 }

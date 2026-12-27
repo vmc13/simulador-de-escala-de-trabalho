@@ -2,12 +2,11 @@
 
 import { useState } from "react";
 import { Plus } from "lucide-react";
-import { cn } from "cn";
 import { Aviso } from "@/components/aviso";
 import { Vazio } from "@/components/blocos";
 import { InfoTip } from "@/components/info-tip";
+import { MarcarUnidades, NomesUnidades } from "@/components/marcar-unidades";
 import { DiasSemana, listaDias } from "@/components/segmentado";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -30,7 +29,7 @@ export function ModelosFolga({ modelos, unidades, regras, salvar }: {
   return (
     <Card size="sm">
       <CardHeader className="flex flex-row items-center justify-between gap-2">
-        <CardTitle className="flex items-center gap-1 text-sm">Dias sem folga
+        <CardTitle className="flex items-center gap-1 text-sm">Modelos
           <InfoTip>Dias em que a unidade não quer ninguém de folga. Crie um modelo e aplique a quantas unidades quiser: vale para todas as escalas geradas daqui para frente. A folga só cai nesses dias quando uma regra trabalhista ou o mínimo do setor obriga, e a escala avisa.</InfoTip>
         </CardTitle>
         <Button size="sm" onClick={() => setEditando(modelos.length)}><Plus /> Novo modelo</Button>
@@ -45,7 +44,7 @@ export function ModelosFolga({ modelos, unidades, regras, salvar }: {
                   <div className="text-sm font-medium">{m.nome}</div>
                   <div className="text-sm text-muted-foreground">{resumoModelo(m)}</div>
                   <div className="flex flex-wrap gap-1">
-                    {m.unidades.length ? m.unidades.map((u) => <Badge key={u} variant="outline">{u}</Badge>)
+                    {m.unidades.length ? <NomesUnidades nomes={m.unidades} />
                       : <span className="text-xs text-muted-foreground">Nenhuma unidade usa este modelo</span>}
                   </div>
                 </div>
@@ -102,19 +101,8 @@ function Editor({ inicial, outros, unidades, regras, salvar, excluir, fechar }: 
           </fieldset>
           <fieldset>
             <legend className="mb-1.5 text-sm font-medium">Unidades que usam este modelo</legend>
-            <div className="flex flex-wrap gap-1.5">
-              {unidades.map((u) => {
-                const on = m.unidades.includes(u);
-                const outro = outros.find((x) => x.unidades.includes(u));
-                return (
-                  <button key={u} type="button" aria-pressed={on} title={outro ? `Hoje usa “${outro.nome}”; marcar aqui troca de modelo` : undefined}
-                    onClick={() => setM({ ...m, unidades: on ? m.unidades.filter((x) => x !== u) : [...m.unidades, u] })}
-                    className={cn("rounded-full border px-3 py-1 text-sm", on ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted")}>
-                    {u}{outro && !on && <span className="text-xs text-muted-foreground"> · {outro.nome}</span>}
-                  </button>
-                );
-              })}
-            </div>
+            <MarcarUnidades nomes={unidades} valor={m.unidades} aoMudar={(v) => setM({ ...m, unidades: v })}
+              nota={(u) => { const o = outros.find((x) => x.unidades.includes(u)); return o && `hoje usa ${o.nome}`; }} />
           </fieldset>
           {limites.length > 0 && <Aviso tipo="info" itens={limites} />}
           <DialogFooter>

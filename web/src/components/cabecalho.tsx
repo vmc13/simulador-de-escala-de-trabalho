@@ -6,11 +6,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 
 export type ItemMenu = { rotulo: string; icone?: React.ComponentType<{ className?: string }>; aoClicar: () => void; desabilitado?: boolean; perigo?: boolean; separar?: boolean };
 
-/** Topo de cada tela: título (com InfoTip opcional), subtítulo de uma linha, controles, ação principal e menu "⋯". */
+/** Topo de cada tela: título, frase, controles e ação principal. `menu`: as outras ações, em botões à vista no computador e no "⋯" do celular. */
 export function Cabecalho({ titulo, info, sub, extra, acao, menu }: {
   titulo: string; info?: React.ReactNode; sub?: React.ReactNode; extra?: React.ReactNode; acao?: React.ReactNode; menu?: ItemMenu[];
 }) {
   return (
+    <div className="space-y-2">
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div className="min-w-0">
         <h1 className="flex items-center gap-1 text-xl font-semibold">{titulo}{info && <span className="contents print:hidden">{info}</span>}</h1>
@@ -21,7 +22,7 @@ export function Cabecalho({ titulo, info, sub, extra, acao, menu }: {
         {acao}
         {menu && menu.length > 0 && (
           <DropdownMenu>
-            <DropdownMenuTrigger render={<Button variant="outline" size="icon" aria-label="Mais ações" className="max-md:w-10 max-md:grow-0!"><Ellipsis /></Button>} />
+            <DropdownMenuTrigger render={<Button variant="outline" size="icon" aria-label="Mais ações" className="w-10 grow-0! md:hidden"><Ellipsis /></Button>} />
             <DropdownMenuContent align="end" className="min-w-48">
               {menu.map((m) => [
                 m.separar && <DropdownMenuSeparator key={`s-${m.rotulo}`} />,
@@ -33,6 +34,12 @@ export function Cabecalho({ titulo, info, sub, extra, acao, menu }: {
           </DropdownMenu>
         )}
       </div>
+    </div>
+    {menu && menu.length > 0 && (
+      <div className="-ml-2 flex flex-wrap gap-x-1 max-md:hidden print:hidden">
+        {menu.map((m) => <Button key={m.rotulo} size="sm" variant="ghost" disabled={m.desabilitado} className={m.perigo ? "text-destructive" : "text-muted-foreground"} onClick={m.aoClicar}>{m.icone && <m.icone />}{m.rotulo}</Button>)}
+      </div>
+    )}
     </div>
   );
 }

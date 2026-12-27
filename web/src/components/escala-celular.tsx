@@ -5,7 +5,7 @@ import { Check, ChevronDown, ChevronRight, CircleAlert } from "lucide-react";
 import { cn } from "cn";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { DIAS, num, plural, type Dia, type Escala, type Pessoa } from "@/lib/api";
-import { EDITAVEIS, ESTADO, problemasPorCelula, setoresDe, type Destaque } from "@/lib/grade";
+import { EDITAVEIS, ESTADO, faltaMinimo, problemasPorCelula, setoresDe, type Destaque } from "@/lib/grade";
 
 type Editar = (p: Pessoa, data: string, novo: string) => void;
 const SEMANA = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"];
@@ -42,7 +42,7 @@ export function EscalaDia({ esc, dia, mudarDia, editar }: { esc: Escala; dia: st
   /** Pior situação do dia entre os setores: vermelho, abaixo do mínimo; âmbar, abaixo do movimento previsto. */
   const alerta = (data: string) => {
     const cs = setores.map((s) => esc.cobertura[s]?.[data]).filter(Boolean);
-    return cs.some((c) => c.escalados < c.minimo) ? "bg-red-500" : cs.some((c) => c.escalados < c.necessario) ? "bg-amber-500" : "";
+    return cs.some((c) => faltaMinimo(c) > 0) ? "bg-red-500" : cs.some((c) => c.escalados < c.necessario) ? "bg-amber-500" : "";
   };
   return (
     <div className="space-y-3">
@@ -62,7 +62,7 @@ export function EscalaDia({ esc, dia, mudarDia, editar }: { esc: Escala; dia: st
       <div>
         <h2 className="text-lg font-semibold">{SEMANA[d.dsem]}, dia {+d.data.slice(8)}</h2>
         <p className="text-sm text-muted-foreground">
-          {[d.fechado ? "Sem expediente" : d.pedidos != null && `movimento previsto ${num(d.pedidos)}`, !d.fechado && d.nivel === "Pico" && "dia de pico", d.data_especial].filter(Boolean).join(" · ")}
+          {[d.fechado ? "Sem expediente" : d.pedidos != null && `previsão ${num(d.pedidos)}`, !d.fechado && d.nivel === "Pico" && "dia de pico", d.data_especial].filter(Boolean).join(" · ")}
         </p>
       </div>
       {setores.map((s) => {
@@ -76,7 +76,8 @@ export function EscalaDia({ esc, dia, mudarDia, editar }: { esc: Escala; dia: st
               <h3 className="font-semibold">{s}</h3>
               {c && !d.fechado && (
                 <span className="text-right text-sm">{c.escalados === 1 ? "trabalha" : "trabalham"} {c.escalados} de {ps.length}
-                  {falta > 0 && <span className={cn("block text-xs font-medium", abaixoMinimo ? "text-red-700" : "text-amber-800")}>{falta === 1 ? "falta 1" : `faltam ${falta}`} para {abaixoMinimo ? "o mínimo" : "o movimento"}</span>}
+                  {falta > 0 && <span className={cn("block text-xs font-medium", abaixoMinimo ? "text-red-700" : "text-amber-800")}>{falta === 1 ? "falta 1" : `faltam ${falta}`} para {abaixoMinimo ? "o mínimo" : "a previsão"}</span>}
+                  {esc.turnos_dia.map((t) => { const x = c.turnos?.[t.id]; return !!x?.minimo && <span key={t.id} className={cn("block text-xs", x.escalados < x.minimo ? "font-medium text-red-700" : "text-muted-foreground")}>{t.nome}: {x.escalados} de {x.minimo}</span>; })}
                 </span>
               )}
             </header>
@@ -87,7 +88,8 @@ export function EscalaDia({ esc, dia, mudarDia, editar }: { esc: Escala; dia: st
                 return (
                   <li key={p.id} className="px-3.5 py-1.5">
                     <div className="flex items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate text-sm">{p.nome}{p.origem !== "cadastro" && <span className="block text-xs text-sky-700">{p.origem}</span>}</span>
+                      <span className="min-w-0 flex-1 truncate text-sm">{p.nome}{p.origem !== "cadastro" && <span className="block text-xs text-sky-700">{p.origem}</span>}
+                        {"TC".includes(e) && p.horarios?.[d.data] && <span className="block text-xs text-muted-foreground">{p.horarios[d.data].join("–")}</span>}</span>
                       <Estado estado={e} rotulo={`${p.nome}: ${ESTADO[e]?.nome}. Mudar`} escolher={(n) => editar(p, d.data, n)}
                         className={cn("flex h-9 shrink-0 items-center gap-1 rounded-lg px-2.5 text-sm", ESTADO[e]?.classe || "text-muted-foreground ring-1 ring-border")}>
                         {ESTADO[e]?.nome}{(EDITAVEIS as readonly string[]).includes(e) && <ChevronDown className="size-3.5 opacity-60" />}
