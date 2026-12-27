@@ -1,0 +1,20 @@
+/** O que o DP pode fazer para resolver cada tipo de irregularidade apontada pela validação. */
+export const COMO_RESOLVER: Record<string, string> = {
+  "repouso semanal": "Dê a 2ª folga na semana (clique na célula → Folga) ou gere de novo. Se a pessoa tem dias fixos, confira o turno no cadastro ou a folga fixa da unidade.",
+  "dias da folga": "A pessoa tem as folgas da semana, mas fora dos dias escolhidos em Configurações → Regras. Troque a folga de dia ou gere de novo.",
+  "jornada semanal": "O horário do turno passa do limite semanal. Ajuste o turno na planilha de pessoas ou dê mais uma folga na semana.",
+  "jornada diária": "O turno do dia passa do limite diário. Ajuste o horário na planilha de pessoas.",
+  "folgas seguidas": "Troque uma das folgas por um dia mais distante, na mesma semana, ou gere de novo. O máximo fica em Configurações → Regras.",
+  "dias seguidos": "Troque um dia de trabalho por folga no meio da sequência. Se começou no mês anterior, revise a escala aprovada de lá.",
+  "domingo": "Dê um domingo de folga dentro da janela. Mulheres (e quem está sem sexo no cadastro) folgam a cada 2 semanas. No início do mês, a janela vem do mês anterior: confira a escala aprovada de lá.",
+  "cobertura mínima": "Falta gente no setor. Simule uma contratação ou um remanejamento em Cenário, ou revise o mínimo em Configurações.",
+  "descanso 36h": "Dê folga no dia seguinte ao plantão. Se foi uma edição na grade, volte o dia ou gere de novo.",
+  "média 12x36": "Mês com plantões demais para o limite. Dê uma folga a mais no mês ou trate as horas a mais conforme a convenção.",
+  "interjornada": "Menos de 11h entre um turno e outro. Ajuste os horários na planilha de pessoas.",
+  "intervalo": "Intervalo menor que 1h só vale com norma coletiva. Confirme com o jurídico.",
+  "convocação": "Trabalho em dia de folga: pague em dobro ou dê folga compensatória na mesma semana.",
+  "dia sem folga": "A folga caiu num dia que a unidade quer cheio. No domingo, costuma ser a folga mínima da lei. Nos outros dias, troque a folga de dia se der.",
+  "pedido de folga": "O setor ficaria descoberto. Troque a folga com outra pessoa do setor, se der.",
+  "remanejamento": "Confira as folgas dessa semana na escala da outra unidade.",
+  "demanda": "Faltou gente para o movimento previsto. Considere contratar ou remanejar.",
+};

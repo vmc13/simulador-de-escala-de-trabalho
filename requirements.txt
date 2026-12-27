@@ -1,0 +1,9 @@
+pandas
+numpy
+ortools
+fastapi
+uvicorn[standard]
+python-multipart
+pytest
+httpx2
+openpyxl
