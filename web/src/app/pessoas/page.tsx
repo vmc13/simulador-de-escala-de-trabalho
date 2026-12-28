@@ -5,6 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 import { Pencil, Plus, Search, Upload, UserMinus } from "lucide-react";
 import { Carregando, Falha, Vazio } from "@/components/blocos";
 import { EditorTurno, Turmas } from "@/components/editor-turno";
+import { AosPoucos } from "@/components/aos-poucos";
+import { ComSugestao } from "@/components/com-sugestao";
 import { Escolha } from "@/components/escolha";
 import { Segmentado } from "@/components/segmentado";
 import { SeletorUnidade } from "@/components/seletor-unidade";
@@ -18,6 +20,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { api, plural, type Colaborador } from "@/lib/api";
 import { useAcao } from "@/lib/config";
+import { achaPessoa, distintivo } from "@/lib/pessoas";
+import { MUITAS, semAcento } from "@/lib/unidades";
 import { resumoTurno, turnoDe, TURNO_NOVO, turnoEmTexto, type Turno } from "@/lib/turno";
 
 const TODOS = "-";
@@ -28,20 +32,16 @@ const FALTAS: [string, (c: Colaborador) => boolean, string][] = [
   ["sexo", (c) => !c.sexo, "Sem sexo, segue a regra de domingo das mulheres (folga a cada 2 semanas)."],
 ];
 const faltas = (c: Colaborador) => FALTAS.filter(([, f]) => f(c));
-const opcoes = (xs: (string | null)[], todos: string) => [{ valor: TODOS, rotulo: todos }, ...unicos(xs).map((x) => ({ valor: x, rotulo: x }))];
 const unicos = (xs: (string | null)[]) => [...new Set(xs.filter((x): x is string => !!x))].sort((a, b) => a.localeCompare(b));
-
-const PAGINA = 100;  // linhas por vez: mil pessoas de uma vez travam o navegador
 
 export default function PaginaPessoas() {
   const { usuario, todasUnidades } = useSelecao();
   const { ocupado, rodar } = useAcao();
-  const [mostrar, setMostrar] = useState(PAGINA);
   const [lista, setLista] = useState<Colaborador[] | null>(null);
   const [erro, setErro] = useState("");
   const [busca, setBusca] = useState("");
   const [unidade, setUnidade] = useState("");
-  const [setor, setSetor] = useState(TODOS);
+  const [setor, setSetor] = useState("");
   const [soFaltas, setSoFaltas] = useState(false);
   const [marcados, setMarcados] = useState<string[]>([]);
   const [editando, setEditando] = useState<Colaborador | "nova" | null>(null);
@@ -57,10 +57,12 @@ export default function PaginaPessoas() {
 
   const edita = !!usuario && usuario.papel !== "gestora";
   const incompletas = lista.filter((c) => faltas(c).length);
-  const norm = (s: string) => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
-  const visiveis = lista.filter((c) => (!unidade || c.unidade === unidade) && (setor === TODOS || c.setor === setor)
-    && (!soFaltas || faltas(c).length) && norm(`${c.nome} ${c.cargo ?? ""}`).includes(norm(busca)));
-  const escolhidos = visiveis.filter((c) => marcados.includes(c.id)).map((c) => c.id);
+  const setores = unicos(lista.map((c) => c.setor));
+  const doSetor = (c: Colaborador) => !setor || (setores.includes(setor) ? c.setor === setor : semAcento(c.setor ?? "").includes(semAcento(setor)));  // escrito pela metade também vale
+  const visiveis = lista.filter((c) => (!unidade || c.unidade === unidade) && doSetor(c)
+    && (!soFaltas || faltas(c).length) && achaPessoa(c, busca));
+  const on = new Set(marcados);
+  const escolhidos = visiveis.filter((c) => on.has(c.id)).map((c) => c.id);
   const gravar = async (f: () => Promise<unknown>, ok: string) => {
     if (!(await rodar(f, ok))) return;
     setEditando(null); setLote(null); setMarcados([]);
@@ -77,10 +79,11 @@ export default function PaginaPessoas() {
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-48 flex-1">
             <Search className="pointer-events-none absolute top-2 left-2.5 size-4 text-muted-foreground" />
-            <Input aria-label="Buscar pessoa" placeholder="Nome ou cargo" value={busca} onChange={(e) => setBusca(e.target.value)} className="h-8 pl-8" />
+            <Input aria-label="Buscar pessoa" placeholder="Nome, matrícula ou cargo" value={busca} onChange={(e) => setBusca(e.target.value)} className="h-8 pl-8" />
           </div>
-          <SeletorUnidade className="w-52" unidades={todasUnidades} valor={unidade} aoMudar={(u) => { setUnidade(u); setMostrar(PAGINA); }} todas="Todas as unidades" />
-          <Escolha rotulo="Setor" className="w-44" valor={setor} aoMudar={setSetor} opcoes={opcoes(lista.map((c) => c.setor), "Todos os setores")} />
+          <SeletorUnidade className="w-52" unidades={todasUnidades} valor={unidade} aoMudar={setUnidade} todas="Todas as unidades" />
+          {setores.length > MUITAS ? <ComSugestao id="f-setor" type="search" aria-label="Setor" placeholder="Todos os setores" className="h-8 w-52" value={setor} onChange={(e) => setSetor(e.target.value)} opcoes={setores} />
+            : <Escolha rotulo="Setor" className="w-44" valor={setor || TODOS} aoMudar={(v) => setSetor(v === TODOS ? "" : v)} opcoes={[{ valor: TODOS, rotulo: "Todos os setores" }, ...setores.map((x) => ({ valor: x, rotulo: x }))]} />}
           {(incompletas.length > 0 || soFaltas) && <Segmentado rotulo="Quem mostrar" valor={soFaltas ? "faltas" : "todas"} aoMudar={(v) => setSoFaltas(v === "faltas")}
             opcoes={[{ valor: "todas", rotulo: "Todas" }, { valor: "faltas", rotulo: `Dados faltando (${incompletas.length})` }]} />}
         </div>
@@ -93,22 +96,22 @@ export default function PaginaPessoas() {
             <Button size="sm" variant="outline" className="text-destructive" onClick={() => setLote("remover")}><UserMinus /> Remover</Button>
           </div>
         )}
-        {!visiveis.length ? <Vazio icone={Search} texto={soFaltas ? "Ninguém com dados faltando." : "Ninguém com esse filtro."} /> : (
+        {!visiveis.length ? <Vazio icone={Search} texto={soFaltas ? "Ninguém com dados faltando." : "Ninguém com esse filtro."} /> : <AosPoucos itens={visiveis} chave={[busca, unidade, setor, soFaltas].join("|")}>{(parte) => (
           <Card className="overflow-x-auto py-0">
             <table className="w-full text-sm">
               <thead className="border-b text-left text-xs text-muted-foreground">
                 <tr>
                   {edita && <th className="w-10 pl-4"><Checkbox aria-label="Marcar todas" checked={escolhidos.length === visiveis.length} indeterminate={escolhidos.length > 0 && escolhidos.length < visiveis.length}
-                    onCheckedChange={(on) => setMarcados(on ? visiveis.map((c) => c.id) : [])} /></th>}
+                    onCheckedChange={(sim) => setMarcados(sim ? visiveis.map((c) => c.id) : [])} /></th>}
                   <th className="px-3 py-2 font-medium">Pessoa</th><th className="px-3 font-medium max-md:hidden">Unidade</th><th className="px-3 font-medium max-md:hidden">Setor</th><th className="px-3 font-medium max-md:hidden">Turno</th>
                   {edita && <th className="w-12"><span className="sr-only">Editar</span></th>}
                 </tr>
               </thead>
               <tbody className="divide-y">
-                {visiveis.slice(0, mostrar).map((c) => (
+                {parte.map((c) => (
                   <tr key={c.id} className="hover:bg-muted/40">
-                    {edita && <td className="pl-4"><Checkbox aria-label={`Marcar ${c.nome}`} checked={marcados.includes(c.id)} onCheckedChange={(on) => setMarcados(on ? [...marcados, c.id] : marcados.filter((x) => x !== c.id))} /></td>}
-                    <td className="px-3 py-2"><span className="font-medium">{c.nome}</span>{c.cargo && <span className="block text-xs text-muted-foreground">{c.cargo}</span>}
+                    {edita && <td className="pl-4"><Checkbox aria-label={`Marcar ${c.nome}`} checked={on.has(c.id)} onCheckedChange={(sim) => setMarcados(sim ? [...marcados, c.id] : marcados.filter((x) => x !== c.id))} /></td>}
+                    <td className="px-3 py-2"><span className="font-medium">{c.nome}</span><span className="block text-xs text-muted-foreground">{[distintivo(c.id), c.cargo].filter(Boolean).join(" · ")}</span>
                       <span className="block text-xs text-muted-foreground md:hidden">{[c.unidade, c.setor, c.dias && resumoTurno(c)].filter(Boolean).join(" · ")}</span>
                       {faltas(c).map(([f, , porque]) => <Badge key={f} variant="outline" title={porque} className="mr-1 border-amber-300 bg-amber-50 text-amber-900">falta {f}</Badge>)}</td>
                     <td className="px-3 max-md:hidden">{c.unidade}</td><td className="px-3 max-md:hidden">{c.setor ?? "—"}</td>
@@ -119,8 +122,7 @@ export default function PaginaPessoas() {
               </tbody>
             </table>
           </Card>
-        )}
-        {visiveis.length > mostrar && <Button variant="outline" className="w-full" onClick={() => setMostrar(mostrar + PAGINA)}>Mostrar mais {Math.min(PAGINA, visiveis.length - mostrar)}</Button>}
+        )}</AosPoucos>}
         <p className="text-xs text-muted-foreground">{visiveis.length === lista.length ? plural(lista.length, "pessoa", "pessoas") : `${visiveis.length} de ${plural(lista.length, "pessoa", "pessoas")}`}</p>
       </>}
       {editando && <FormPessoa key={editando === "nova" ? "" : editando.id} c={editando === "nova" ? null : editando} lista={lista} ocupado={ocupado} fechar={() => setEditando(null)}
@@ -134,11 +136,6 @@ export default function PaginaPessoas() {
 }
 
 const Campo = ({ rotulo, children }: { rotulo: string; children: React.ReactNode }) => <label className="space-y-1 text-sm"><span className="font-medium">{rotulo}</span>{children}</label>;
-
-/** Escolhe um nome que já existe ou escreve um novo. */
-function ComSugestao({ id, opcoes: ops, ...props }: { id: string; opcoes: string[] } & React.ComponentProps<typeof Input>) {
-  return <><Input list={id} autoComplete="off" {...props} /><datalist id={id}>{ops.map((o) => <option key={o} value={o} />)}</datalist></>;
-}
 
 function FormPessoa({ c, lista, ocupado, fechar, salvar, remover }: {
   c: Colaborador | null; lista: Colaborador[]; ocupado: boolean; fechar: () => void; salvar: (campos: object) => void; remover: () => void;

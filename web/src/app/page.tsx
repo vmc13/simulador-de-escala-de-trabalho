@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { ArrowRight, CalendarHeart, Check, ChartLine, Play, TreePalm, TriangleAlert } from "lucide-react";
 import { cn } from "cn";
+import { AosPoucos } from "@/components/aos-poucos";
 import { BuscaUnidade } from "@/components/seletor-unidade";
 import { achaUnidade, MUITAS } from "@/lib/unidades";
 import { Segmentado } from "@/components/segmentado";
@@ -87,7 +88,8 @@ function DiaADia({ d, titulo: Titulo, movimento, pendencias }: { d: Inicio; titu
   const [quais, setQuais] = useState<"todas" | "resolver">("todas");
   const comProblema = (u: Inicio["unidades"][number]) => u.situacao === "aprovada" && (u.erros > 0 || u.faltam > 0);
   const resolver = d.unidades.filter((u) => u.situacao !== "aprovada" || comProblema(u));
-  const visiveis = (quais === "resolver" ? resolver : d.unidades).filter((u) => achaUnidade(todasUnidades.find((x) => x.nome === u.nome) ?? u, busca));
+  const porNome = new Map(todasUnidades.map((x) => [x.nome, x]));
+  const visiveis = (quais === "resolver" ? resolver : d.unidades).filter((u) => achaUnidade(porNome.get(u.nome) ?? u, busca));
   const prontas = d.unidades.filter((u) => u.situacao === "aprovada").length;
   const cartoes = [
     { href: "/ferias", icone: TreePalm, valor: d.ausentes ? plural(d.ausentes, "pessoa fora", "pessoas fora") : "Ninguém fora", sub: "férias e afastamentos" },
@@ -105,10 +107,10 @@ function DiaADia({ d, titulo: Titulo, movimento, pendencias }: { d: Inicio; titu
         <div className="min-w-48 flex-1"><BuscaUnidade valor={busca} aoMudar={setBusca} /></div>
         <Segmentado rotulo="Quais mostrar" valor={quais} aoMudar={setQuais} opcoes={[{ valor: "todas", rotulo: "Todas" }, { valor: "resolver", rotulo: `Para resolver (${resolver.length})` }]} />
       </div>}
-      <Card className="gap-0 py-0">
+      <AosPoucos itens={visiveis} chave={`${busca}|${quais}`} por={50}>{(parte) => <Card className="gap-0 py-0">
         <ul className="divide-y">
           {!visiveis.length && <li className="px-4 py-6 text-center text-sm text-muted-foreground">Nenhuma unidade aqui.</li>}
-          {visiveis.map((u) => {
+          {parte.map((u) => {
             const ruim = comProblema(u);
             const texto = u.situacao === "falta" ? "Sem escala" : u.situacao === "salva" ? "Salva, falta aprovar"
               : [u.erros && plural(u.erros, "irregularidade", "irregularidades"), u.faltam && `falta gente em ${plural(u.faltam, "dia", "dias")}`].filter(Boolean).join(", ") || "Aprovada";
@@ -122,7 +124,7 @@ function DiaADia({ d, titulo: Titulo, movimento, pendencias }: { d: Inicio; titu
             );
           })}
         </ul>
-      </Card>
+      </Card>}</AosPoucos>
       <div className="grid gap-3 sm:grid-cols-2">
         {cartoes.map((c) => (
           <Link key={c.href} href={c.href} className="flex items-start gap-3 rounded-xl bg-card p-4 ring-1 ring-foreground/10 hover:bg-accent/60">

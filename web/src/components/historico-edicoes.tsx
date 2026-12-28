@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { dataBR, plural, type Cenario, type Escala } from "@/lib/api";
 import { listarEdicoes, type Edicao } from "@/lib/edicoes";
+import { distintivo, repetidos } from "@/lib/pessoas";
 import { ESTADO, type Destaque } from "@/lib/grade";
 
 const quando = (iso: string) => new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", " às");
@@ -19,7 +20,8 @@ export function HistoricoEdicoes({ cenario, esc, fechar, mostrar, desfazer }: {
 }) {
   const [confirmar, setConfirmar] = useState<Edicao[] | null>(null);
   const lista = listarEdicoes(cenario);
-  const nome = (pid: string) => esc.pessoas.find((p) => p.id === pid)?.nome;
+  const rep = repetidos(esc.pessoas);
+  const nome = (pid: string) => { const n = esc.pessoas.find((p) => p.id === pid)?.nome; return n && rep.has(n) ? [n, distintivo(pid)].filter(Boolean).join(" · ") : n; };
   const refaz = confirmar?.some((e) => e.de === undefined);
   if (confirmar) {
     const [e] = confirmar, uma = confirmar.length === 1;
@@ -58,7 +60,7 @@ export function HistoricoEdicoes({ cenario, esc, fechar, mostrar, desfazer }: {
                     <span className="block text-xs text-muted-foreground">Dia {dataBR(e.data)}{e.em && ` · trocado em ${quando(e.em)}`}</span></div>
                   <span className="flex items-center gap-1.5">{e.de && <><Estado e={e.de} /><ArrowRight aria-label="para" className="size-3.5 text-muted-foreground" /></>}<Estado e={e.para} /></span>
                   <span className="flex gap-1">
-                    <Button size="sm" variant="ghost" disabled={!quem} aria-label={`Ver ${quem ?? ""}, ${dataBR(e.data)}`} onClick={() => quem && mostrar({ pessoa: quem, data: e.data })}>Ver</Button>
+                    <Button size="sm" variant="ghost" disabled={!quem} aria-label={`Ver ${quem ?? ""}, ${dataBR(e.data)}`} onClick={() => quem && mostrar({ id: e.pid, data: e.data })}>Ver</Button>
                     <Button size="sm" variant="outline" aria-label={`Desfazer ${quem ?? ""}, ${dataBR(e.data)}`} onClick={() => setConfirmar([e])}>Desfazer</Button>
                   </span>
                 </li>

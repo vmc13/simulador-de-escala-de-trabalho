@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Aviso } from "@/components/aviso";
 import { Carregando, Falha, Vazio } from "@/components/blocos";
+import { AosPoucos } from "@/components/aos-poucos";
 import { Cabecalho } from "@/components/cabecalho";
 import { MarcarUnidades } from "@/components/marcar-unidades";
 import { Segmentado } from "@/components/segmentado";
@@ -100,14 +101,14 @@ export default function Usuarios() {
 
       {visiveis.length === 0
         ? <Vazio texto="Ninguém aqui com esse filtro." acao={<Button variant="outline" onClick={() => { setFiltro("todos"); setBusca(""); }}>Mostrar todos</Button>} />
-        : (
+        : <AosPoucos itens={visiveis} chave={`${filtro}|${termo}`}>{(parte) => (
           <ul className="divide-y overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
-            {visiveis.map((u) => (
+            {parte.map((u) => (
               <li key={u.id} className="grid grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-1.5 px-4 py-3.5 md:grid-cols-[auto_1.5fr_1.1fr_1.1fr_auto]">
                 <span aria-hidden className={cn("flex size-10 items-center justify-center rounded-full text-sm font-semibold", u.ativo ? PAPEL[u.papel].avatar : "bg-muted text-muted-foreground")}>{iniciais(u.nome)}</span>
                 <div className="min-w-0">
-                  <div className={cn("flex items-center gap-1.5 font-medium", !u.ativo && "text-muted-foreground")}><span className="truncate">{u.nome}</span>{u.id === eu?.id && <Badge variant="secondary">você</Badge>}</div>
-                  <div className="truncate text-sm text-muted-foreground">{u.email}</div>
+                  <div className={cn("flex items-center gap-1.5 font-medium", !u.ativo && "text-muted-foreground")}><span>{u.nome}</span>{u.id === eu?.id && <Badge variant="secondary">você</Badge>}</div>
+                  <div className="text-sm break-all text-muted-foreground">{u.email}</div>
                 </div>
                 <div className="col-start-2 min-w-0 text-sm md:col-start-auto">
                   <div>{u.papel_nome}</div>
@@ -130,7 +131,7 @@ export default function Usuarios() {
               </li>
             ))}
           </ul>
-        )}
+        )}</AosPoucos>}
 
       {editando && <FormUsuario key={editando === "novo" ? 0 : editando.id} u={editando === "novo" ? null : editando} papeis={lista.papeis} porEmail={lista.email_configurado}
         unidades={unidades.map((x) => x.nome)} fechar={() => setEditando(null)}

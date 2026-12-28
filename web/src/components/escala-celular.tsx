@@ -6,6 +6,8 @@ import { cn } from "cn";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { DIAS, num, plural, type Dia, type Escala, type Pessoa } from "@/lib/api";
 import { EDITAVEIS, ESTADO, faltaMinimo, problemasPorCelula, setoresDe, type Destaque } from "@/lib/grade";
+import { BuscaUnidade } from "@/components/seletor-unidade";
+import { achaPessoa, distintivo, repetidos } from "@/lib/pessoas";
 
 type Editar = (p: Pessoa, data: string, novo: string) => void;
 const SEMANA = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"];
@@ -34,6 +36,7 @@ export function EscalaDia({ esc, dia, mudarDia, editar }: { esc: Escala; dia: st
   const d = dias.find((x) => x.data === dia) ?? dias[0];
   const setores = setoresDe(esc);
   const probs = useMemo(() => problemasPorCelula(esc), [esc]);
+  const rep = useMemo(() => repetidos(esc.pessoas), [esc]);
   const faixa = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = faixa.current?.querySelector<HTMLElement>("[aria-pressed=true]");
@@ -84,11 +87,11 @@ export function EscalaDia({ esc, dia, mudarDia, editar }: { esc: Escala; dia: st
             <ul className="divide-y">
               {ps.map((p) => {
                 const e = esc.celulas[p.id]?.[d.data] ?? "T";
-                const msg = probs.get(`${p.nome}|${d.data}`);
+                const msg = probs.get(`${p.id}|${d.data}`);
                 return (
                   <li key={p.id} className="px-3.5 py-1.5">
                     <div className="flex items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate text-sm">{p.nome}{p.origem !== "cadastro" && <span className="block text-xs text-sky-700">{p.origem}</span>}
+                      <span className="min-w-0 flex-1 truncate text-sm">{p.nome}{rep.has(p.nome) && <span className="block text-xs text-muted-foreground">{distintivo(p.id)}</span>}{p.origem !== "cadastro" && <span className="block text-xs text-sky-700">{p.origem}</span>}
                         {"TC".includes(e) && p.horarios?.[d.data] && <span className="block text-xs text-muted-foreground">{p.horarios[d.data].join("–")}</span>}</span>
                       <Estado estado={e} rotulo={`${p.nome}: ${ESTADO[e]?.nome}. Mudar`} escolher={(n) => editar(p, d.data, n)}
                         className={cn("flex h-9 shrink-0 items-center gap-1 rounded-lg px-2.5 text-sm", ESTADO[e]?.classe || "text-muted-foreground ring-1 ring-border")}>
@@ -110,24 +113,29 @@ export function EscalaDia({ esc, dia, mudarDia, editar }: { esc: Escala; dia: st
 /** Uma pessoa por vez: a lista da equipe e, ao tocar no nome, o mês dela em calendário. */
 export function EscalaPessoa({ esc, destaque, editar }: { esc: Escala; destaque: Destaque; editar: Editar }) {
   const dias = esc.dias.filter((d) => d.no_mes);
-  const [aberta, setAberta] = useState(esc.pessoas.find((p) => p.nome === destaque?.pessoa)?.id ?? "");
+  const [aberta, setAberta] = useState(esc.pessoas.find((p) => p.id === destaque?.id)?.id ?? "");
   const probs = useMemo(() => problemasPorCelula(esc), [esc]);
+  const rep = useMemo(() => repetidos(esc.pessoas), [esc]);
+  const [busca, setBusca] = useState("");
+  const achadas = busca.trim() ? esc.pessoas.filter((p) => achaPessoa(p, busca)) : esc.pessoas;
   return (
     <div className="space-y-3">
-      {setoresDe(esc).map((s) => (
+      {esc.pessoas.length > 20 && <BuscaUnidade aria-label="Buscar pessoa na escala" placeholder="Nome, matrícula ou cargo" valor={busca} aoMudar={setBusca} />}
+      {!achadas.length && <p className="text-sm text-muted-foreground">Ninguém com essa busca.</p>}
+      {setoresDe(esc).filter((s) => achadas.some((p) => p.setor === s)).map((s) => (
         <section key={s} className="overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
           <h3 className="bg-muted px-3.5 py-2.5 font-semibold">{s}</h3>
           <ul className="divide-y">
-            {esc.pessoas.filter((p) => p.setor === s).map((p) => {
+            {achadas.filter((p) => p.setor === s).map((p) => {
               const r = esc.resumo[p.id];
-              const minhas = esc.problemas.filter((x) => x.pessoa === p.nome);
+              const minhas = esc.problemas.filter((x) => x.id === p.id);
               const abre = aberta === p.id;
               return (
                 <li key={p.id} id={`pes-${p.id}`} className="scroll-mt-20">
                   <button type="button" aria-expanded={abre} onClick={() => setAberta(abre ? "" : p.id)} className="flex min-h-13 w-full items-center gap-2 px-3.5 py-2 text-left">
                     <ChevronRight className={cn("size-4 shrink-0 text-muted-foreground transition-transform", abre && "rotate-90")} />
                     <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{p.nome}</span>
-                      <span className="block text-xs text-muted-foreground">{r && `${plural(r.folgas, "folga", "folgas")} · ${num(r.horas_mes)}h no mês`}{p.turno.regime && ` · ${p.turno.regime}`}</span></span>
+                      <span className="block text-xs text-muted-foreground">{rep.has(p.nome) && distintivo(p.id) && `${distintivo(p.id)} · `}{r && `${plural(r.folgas, "folga", "folgas")} · ${num(r.horas_mes)}h no mês`}{p.turno.regime && ` · ${p.turno.regime}`}</span></span>
                     {minhas.length > 0 && <CircleAlert aria-label={plural(minhas.length, "aviso", "avisos")} className={cn("size-4 shrink-0", minhas.some((x) => x.nivel === "erro") ? "text-red-600" : "text-amber-600")} />}
                   </button>
                   {abre && (
@@ -140,7 +148,7 @@ export function EscalaPessoa({ esc, destaque, editar }: { esc: Escala; destaque:
                             <div key={d.data} id={`cel-${p.id}-${d.data}`} style={i === 0 ? { gridColumnStart: d.dsem + 1 } : undefined}>
                               <Estado estado={e} rotulo={`Dia ${+d.data.slice(8)}: ${ESTADO[e]?.nome}. Mudar`} escolher={(n) => editar(p, d.data, n)}
                                 className={cn("flex h-12 w-full flex-col items-center justify-center rounded-md border text-xs", ESTADO[e]?.classe || fundo(d),
-                                  probs.has(`${p.nome}|${d.data}`) && "ring-2 ring-red-500", destaque?.pessoa === p.nome && destaque.data === d.data && "ring-2 ring-sky-500 ring-offset-1")}>
+                                  probs.has(`${p.id}|${d.data}`) && "ring-2 ring-red-500", destaque?.id === p.id && destaque.data === d.data && "ring-2 ring-sky-500 ring-offset-1")}>
                                 <span className="text-sm font-normal tabular-nums">{+d.data.slice(8)}</span><span className="flex h-4 items-center">{ESTADO[e]?.rotulo}</span>
                               </Estado>
                             </div>

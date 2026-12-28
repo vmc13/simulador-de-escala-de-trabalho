@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Check, ChevronsUpDown, MapPin, Search } from "lucide-react";
 import { cn } from "cn";
+import { AosPoucos } from "@/components/aos-poucos";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -48,7 +49,7 @@ export function SeletorUnidade({ unidades, valor, aoMudar, todas, nota, rotulo =
           <ul aria-label="Unidades" className="-mx-2 max-h-[60vh] overflow-y-auto px-2">
             {todas && !busca && <li><button type="button" aria-current={!valor || undefined} onClick={() => escolher("")} className={cn(linha, !valor && "bg-accent")}>
               <span className="flex-1 font-medium">{todas}</span>{!valor && <Check className="size-4 text-marca-escura" />}</button></li>}
-            {lista.map((u) => {
+            <AosPoucos itens={lista} chave={busca}>{(parte) => parte.map((u) => {
               const obs = nota?.(u);
               const dados = [u.cnpj, u.cidade].filter(Boolean).join(" · ");
               return (
@@ -65,7 +66,7 @@ export function SeletorUnidade({ unidades, valor, aoMudar, todas, nota, rotulo =
                   <Check className={cn("size-4 shrink-0 text-marca-escura", u.nome !== valor && "invisible")} />
                 </button></li>
               );
-            })}
+            })}</AosPoucos>
           </ul>
           <p role="status" className="text-xs text-muted-foreground">{!lista.length ? "Nenhuma unidade com essa busca." : busca ? `${lista.length} de ${unidades.length}` : plural(unidades.length, "unidade", "unidades")}</p>
         </DialogContent>

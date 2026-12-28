@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { CalendarHeart, Plus, Trash2, TreePalm } from "lucide-react";
+import { AosPoucos } from "@/components/aos-poucos";
+import { BuscaUnidade, SeletorUnidade } from "@/components/seletor-unidade";
 import { Carregando, Falha, Vazio } from "@/components/blocos";
 import { Escolha } from "@/components/escolha";
 import { SeletorColaborador, type Colab } from "@/components/seletor-colaborador";
@@ -12,13 +14,17 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { api, dataBR } from "@/lib/api";
 import { useAcao } from "@/lib/config";
+import { achaPessoa, distintivo, repetidos } from "@/lib/pessoas";
+import { MUITAS } from "@/lib/unidades";
 
 const PEDIDO = "Pedido de folga";
 type Ausencia = { id: number; colaborador: string; nome: string; unidade: string; setor: string; inicio: string; fim: string; tipo: string; fonte: string };
 
 /** Férias e afastamentos ou, com `pedidos`, os pedidos de folga. O formulário fica em cima e a lista embaixo. */
 export function PaginaAusencias({ pedidos }: { pedidos?: boolean }) {
-  const { usuario } = useSelecao();
+  const { usuario, todasUnidades } = useSelecao();
+  const [busca, setBusca] = useState("");
+  const [unidade, setUnidade] = useState("");
   const { ocupado, rodar } = useAcao();
   const [dados, setDados] = useState<{ itens: Ausencia[]; tipos: string[]; colabs: Colab[] } | null>(null);
   const [nova, setNova] = useState({ colaborador: "", tipo: pedidos ? PEDIDO : "Férias", inicio: "", fim: "" });
@@ -30,6 +36,8 @@ export function PaginaAusencias({ pedidos }: { pedidos?: boolean }) {
   if (erro) return <Falha erro={erro} denovo={ler} />;
   if (!dados) return <Carregando />;
   const lista = dados.itens.filter((a) => (a.fonte === "pedido") === !!pedidos);
+  const visiveis = lista.filter((a) => (!unidade || a.unidade === unidade) && achaPessoa({ ...a, id: a.colaborador }, busca));
+  const rep = repetidos(dados.colabs);
   const lanca = pedidos || usuario?.papel !== "gestora";
   const Icone = pedidos ? CalendarHeart : TreePalm;
   const periodo = (a: Ausencia) => (a.inicio === a.fim ? dataBR(a.inicio) : `${dataBR(a.inicio)} a ${dataBR(a.fim)}`);
@@ -55,13 +63,18 @@ export function PaginaAusencias({ pedidos }: { pedidos?: boolean }) {
             </CardContent>
           </Card>
         )}
-        {!lista.length ? <Vazio icone={Icone} texto={pedidos ? "Nenhum pedido de folga." : "Ninguém de férias ou afastado."} /> : (
-          <Card className="py-0">
+        {!lista.length ? <Vazio icone={Icone} texto={pedidos ? "Nenhum pedido de folga." : "Ninguém de férias ou afastado."} /> : <>
+          {lista.length > MUITAS && <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-48 flex-1"><BuscaUnidade aria-label="Buscar pessoa" placeholder="Nome, matrícula ou setor" valor={busca} aoMudar={setBusca} /></div>
+            {todasUnidades.length > 1 && <SeletorUnidade className="w-52" unidades={todasUnidades} valor={unidade} aoMudar={setUnidade} todas="Todas as unidades" />}
+          </div>}
+          {!visiveis.length && <p className="text-sm text-muted-foreground">Ninguém com esse filtro.</p>}
+          <AosPoucos itens={visiveis} chave={`${busca}|${unidade}`}>{(parte) => parte.length > 0 && <Card className="py-0">
             <ul className="divide-y">
-              {lista.map((a) => (
+              {parte.map((a) => (
                 <li key={a.id} className="flex items-center gap-3 px-4 py-2.5 text-sm">
                   <Icone className="size-4 shrink-0 text-marca-escura" />
-                  <div className="min-w-0 flex-1"><div className="truncate font-medium">{a.nome}</div><div className="text-xs text-muted-foreground">{[a.unidade, a.setor].filter(Boolean).join(" · ")}</div></div>
+                  <div className="min-w-0 flex-1"><div className="font-medium">{a.nome}</div><div className="text-xs text-muted-foreground">{[rep.has(a.nome) && distintivo(a.colaborador), a.unidade, a.setor].filter(Boolean).join(" · ")}</div></div>
                   <div className="text-right"><div className="tabular-nums">{periodo(a)}</div>{!pedidos && <div className="text-xs text-muted-foreground">{a.tipo}</div>}</div>
                   {lanca && <Button size="sm" variant="ghost" aria-label={`Remover lançamento de ${a.nome}`} className={confirmar === a.id ? "text-destructive" : "text-muted-foreground"} disabled={ocupado} onBlur={() => setConfirmar(null)}
                     onClick={async () => { if (confirmar !== a.id) return setConfirmar(a.id); if (await rodar(() => api(`/indisponibilidades/${a.id}`, { metodo: "DELETE" }), "Lançamento removido")) ler(); }}>
@@ -69,8 +82,8 @@ export function PaginaAusencias({ pedidos }: { pedidos?: boolean }) {
                 </li>
               ))}
             </ul>
-          </Card>
-        )}
+          </Card>}</AosPoucos>
+        </>}
       </>}
     </div>
   );

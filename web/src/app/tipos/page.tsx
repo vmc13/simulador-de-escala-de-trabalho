@@ -1,7 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { TriangleAlert } from "lucide-react";
+import { ChevronRight, TriangleAlert } from "lucide-react";
+import { cn } from "cn";
+import { AosPoucos } from "@/components/aos-poucos";
+import { BuscaUnidade } from "@/components/seletor-unidade";
+import { useSelecao } from "@/components/shell";
 import { Carregando, Falha } from "@/components/blocos";
 import { EditorTurno, Turmas } from "@/components/editor-turno";
 import { Grupo } from "@/components/escala-12x36";
@@ -14,6 +18,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api, plural, type Colaborador } from "@/lib/api";
 import { useAcao } from "@/lib/config";
+import { achaUnidade, MUITAS, semAcento } from "@/lib/unidades";
 import { avisoDomingo, comTipo, DIAS_FIXOS, nomeDoTipo, SEM_TURNO, turnoDe, TURNO_NOVO, turnoEmTexto, type Turno } from "@/lib/turno";
 
 const FIXO: Turno = { ...TURNO_NOVO, variavel: false, dias: Object.fromEntries([0, 1, 2, 3, 4].map((d) => [d, ["08:00", "17:00"]])) };
@@ -30,7 +35,20 @@ const TIPOS: { nome: string; turno: Turno; sub: string; atencao?: string }[] = [
 const tipoDe = (c: Colaborador) => (c.dias ? nomeDoTipo(c) : SEM_TURNO);
 const unicos = (xs: string[]) => [...new Set(xs)].sort((a, b) => a.localeCompare(b));
 
+/** Um setor de uma unidade. */
+type Equipe = { u: string; s: string; ps: Colaborador[] };
+const porSetorEUnidade = (equipe: Colaborador[]): Equipe[] => [...Map.groupBy(equipe, (c) => JSON.stringify([c.setor ?? "", c.unidade])).values()]
+  .map((ps) => ({ u: ps[0].unidade, s: ps[0].setor ?? "", ps })).sort((a, b) => a.s.localeCompare(b.s) || a.u.localeCompare(b.u));
+
+/** Busca por setor ou por unidade (nome, código, CNPJ, cidade). */
+function useAcha() {
+  const { todasUnidades } = useSelecao();
+  return (g: Equipe, busca: string) => semAcento(g.s).includes(semAcento(busca).trim()) || achaUnidade(todasUnidades.find((x) => x.nome === g.u) ?? { nome: g.u ?? "" }, busca);
+}
+
 export default function PaginaTipos() {
+  const acha = useAcha();
+  const [busca, setBusca] = useState("");
   const { ocupado, rodar } = useAcao();
   const [equipe, setEquipe] = useState<Colaborador[] | null>(null);
   const [mudando, setMudando] = useState<{ ids: string[]; turno: Turno } | null>(null);
@@ -39,7 +57,10 @@ export default function PaginaTipos() {
   useEffect(() => { ler(); }, [ler]);
   if (erro) return <Falha erro={erro} denovo={ler} />;
   if (!equipe) return <Carregando />;
-  const grupos = unicos(equipe.map((c) => c.unidade)).flatMap((u) => unicos(equipe.filter((c) => c.unidade === u).map((c) => c.setor ?? "")).map((s) => ({ u, s, ps: equipe.filter((c) => c.unidade === u && (c.setor ?? "") === s) })));
+  const grupos = porSetorEUnidade(equipe);
+  const achados = busca.trim() ? grupos.filter((g) => acha(g, busca)) : grupos;
+  const setores = [...Map.groupBy(achados, (g) => g.s).values()];
+  const mudar = (ps: Colaborador[]) => setMudando({ ids: ps.map((c) => c.id), turno: turnoDe(ps[0]) });
   const usados = unicos(equipe.map(tipoDe));
   const proprios = usados.filter((t) => t !== SEM_TURNO && !TIPOS.some((x) => x.nome === t)).map((nome) => ({ nome, turno: comTipo(TURNO_NOVO, nome), sub: "Tipo criado pela sua empresa.", atencao: undefined }));
   return (
@@ -48,17 +69,11 @@ export default function PaginaTipos() {
       {!equipe.length ? <SemEquipe /> : <>
         <section className="space-y-2">
           <h2 className="text-sm font-semibold">Como cada setor trabalha</h2>
-          <Card className="py-0">
-            <ul className="divide-y">
-              {grupos.map(({ u, s, ps }) => (
-                <li key={`${u}|${s}`} className="flex items-center gap-3 px-4 py-2.5 text-sm">
-                  <div className="min-w-0 flex-1"><span className="font-medium">{s || "Sem setor"}</span><span className="block text-xs text-muted-foreground">{u} · {plural(ps.length, "pessoa", "pessoas")}</span></div>
-                  <div className="flex flex-wrap gap-1.5 max-sm:justify-end sm:flex-1">{unicos(ps.map(tipoDe)).map((t, _, ts) => <Badge key={t} variant="outline">{t}{ts.length > 1 && ` · ${ps.filter((c) => tipoDe(c) === t).length}`}</Badge>)}</div>
-                  <Button size="sm" variant="outline" aria-label={`Mudar tipo de ${s}, ${u}`} onClick={() => setMudando({ ids: ps.map((c) => c.id), turno: turnoDe(ps[0]) })}>Mudar</Button>
-                </li>
-              ))}
-            </ul>
-          </Card>
+          {grupos.length > MUITAS && <BuscaUnidade aria-label="Buscar setor ou unidade" placeholder="Setor ou unidade" valor={busca} aoMudar={setBusca} />}
+          {!setores.length && <p className="text-sm text-muted-foreground">Nada com essa busca.</p>}
+          <AosPoucos itens={setores} chave={busca} por={30}>{(parte) => parte.length > 0 && <Card className="py-0">
+            <ul className="divide-y">{parte.map((gs) => <LinhaSetor key={`${gs[0].s}|${busca.trim() ? "b" : ""}`} grupos={gs} abrir={!!busca.trim() && gs.length <= MUITAS} mudar={mudar} />)}</ul>
+          </Card>}</AosPoucos>
         </section>
         <section className="space-y-2">
           <h2 className="text-sm font-semibold">Tipos que você pode usar</h2>
@@ -89,16 +104,52 @@ export default function PaginaTipos() {
   );
 }
 
+const Tipos = ({ ps }: { ps: Colaborador[] }) => {
+  const n = [...Map.groupBy(ps, tipoDe)].sort((a, b) => b[1].length - a[1].length);
+  return <div className="flex flex-wrap gap-1.5 max-sm:justify-end sm:flex-1">{n.map(([t, cs]) => <Badge key={t} variant="outline">{t}{n.length > 1 && ` · ${cs.length}`}</Badge>)}</div>;
+};
+
+/** Um setor: numa unidade só, uma linha; em várias, a linha abre e mostra cada unidade. */
+function LinhaSetor({ grupos, abrir, mudar }: { grupos: Equipe[]; abrir: boolean; mudar: (ps: Colaborador[]) => void }) {
+  const [aberto, setAberto] = useState(abrir);
+  const ps = grupos.flatMap((g) => g.ps), s = grupos[0].s || "Sem setor", varias = grupos.length > 1;
+  const nome = <><span className="font-medium">{s}</span><span className="block text-xs text-muted-foreground">{varias ? `${grupos.length} unidades` : grupos[0].u} · {plural(ps.length, "pessoa", "pessoas")}</span></>;
+  return (
+    <li className="text-sm">
+      <div className="flex items-center gap-3 px-4 py-2.5">
+        {varias ? <button type="button" aria-expanded={aberto} onClick={() => setAberto(!aberto)} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+          <ChevronRight className={cn("size-4 shrink-0 text-muted-foreground transition-transform", aberto && "rotate-90")} /><span className="min-w-0">{nome}</span></button>
+          : <div className="min-w-0 flex-1">{nome}</div>}
+        <Tipos ps={ps} />
+        <Button size="sm" variant="outline" aria-label={`Mudar tipo de ${s}${varias ? " em todas as unidades" : `, ${grupos[0].u}`}`} onClick={() => mudar(ps)}>{varias ? "Mudar todas" : "Mudar"}</Button>
+      </div>
+      {aberto && varias && <div className="space-y-2 border-t bg-muted/30 py-1 pr-4 pl-10"><AosPoucos itens={grupos} por={50}>{(parte) => <ul className="divide-y">
+        {parte.map((g) => (
+          <li key={g.u} className="flex items-center gap-3 py-2">
+            <div className="min-w-0 flex-1">{g.u}<span className="block text-xs text-muted-foreground">{plural(g.ps.length, "pessoa", "pessoas")}</span></div>
+            <Tipos ps={g.ps} />
+            <Button size="sm" variant="ghost" aria-label={`Mudar tipo de ${s}, ${g.u}`} onClick={() => mudar(g.ps)}>Mudar</Button>
+          </li>
+        ))}</ul>}</AosPoucos></div>}
+    </li>
+  );
+}
+
 function Mudar({ inicial, grupos, ocupado, fechar, salvar }: {
-  inicial: { ids: string[]; turno: Turno }; grupos: { u: string; s: string; ps: Colaborador[] }[]; ocupado: boolean; fechar: () => void; salvar: (ids: string[], t: Turno, dividir: boolean) => void;
+  inicial: { ids: string[]; turno: Turno }; grupos: Equipe[]; ocupado: boolean; fechar: () => void; salvar: (ids: string[], t: Turno, dividir: boolean) => void;
 }) {
   const [turno, setTurno] = useState(inicial.turno);
   const [ids, setIds] = useState(inicial.ids);
   const [dividir, setDividir] = useState(true);
+  const acha = useAcha();
+  const [busca, setBusca] = useState("");
   const marcados = new Set(ids);
-  const trocar = (xs: string[], on: boolean) => setIds(on ? [...new Set([...ids, ...xs])] : ids.filter((x) => !xs.includes(x)));
+  const trocar = (xs: string[], on: boolean) => { const n = new Set(ids); for (const x of xs) if (on) n.add(x); else n.delete(x); setIds([...n]); };
   // Vindo de um setor, ele aparece primeiro.
-  const ordem = [...grupos].sort((a, b) => Number(b.ps.some((c) => inicial.ids.includes(c.id))) - Number(a.ps.some((c) => inicial.ids.includes(c.id))));
+  const [vieram] = useState(() => new Set(inicial.ids));
+  const vem = (g: Equipe) => Number(g.ps.some((c) => vieram.has(c.id)));
+  const visiveis = grupos.filter((g) => !busca.trim() || acha(g, busca)).sort((a, b) => vem(b) - vem(a));
+  const achados = visiveis.flatMap((g) => g.ps.map((c) => c.id));
   return (
     <Dialog open onOpenChange={(o) => !o && fechar()}>
       <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-2xl">
@@ -107,8 +158,17 @@ function Mudar({ inicial, grupos, ocupado, fechar, salvar }: {
         <Turmas turno={turno} n={ids.length} valor={dividir} aoMudar={setDividir} />
         <div className="space-y-1.5">
           <h3 className="text-sm font-medium">Quem faz</h3>
+          {grupos.length > MUITAS && <>
+            <BuscaUnidade aria-label="Buscar setor ou unidade" placeholder="Setor ou unidade" valor={busca} aoMudar={setBusca} />
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span role="status" className="mr-auto">{plural(ids.length, "pessoa marcada", "pessoas marcadas")}</span>
+              <Button type="button" size="xs" variant="ghost" disabled={achados.every((x) => marcados.has(x))} onClick={() => trocar(achados, true)}>{busca.trim() ? "Marcar as encontradas" : "Marcar todas"}</Button>
+              <Button type="button" size="xs" variant="ghost" disabled={!ids.length} onClick={() => setIds([])}>Desmarcar todas</Button>
+            </div>
+          </>}
           <div className="max-h-64 space-y-1.5 overflow-y-auto">
-            {ordem.map(({ u, s, ps }) => (
+            {!visiveis.length && <p className="text-sm text-muted-foreground">Nada com essa busca.</p>}
+            <AosPoucos itens={visiveis} chave={busca} por={50}>{(parte) => parte.map(({ u, s, ps }) => (
               <Grupo key={`${u}|${s}`} nome={`${s || "Sem setor"} · ${u}`} ids={ps.map((c) => c.id)} marcados={marcados} trocar={trocar}>
                 {ps.map((c) => (
                   <label key={c.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-muted/50">
@@ -116,7 +176,7 @@ function Mudar({ inicial, grupos, ocupado, fechar, salvar }: {
                   </label>
                 ))}
               </Grupo>
-            ))}
+            ))}</AosPoucos>
           </div>
         </div>
         <DialogFooter><Button variant="outline" onClick={fechar}>Cancelar</Button>

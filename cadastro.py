@@ -3,6 +3,8 @@
 As pessoas vêm da planilha (Importar planilhas) ou da tela Pessoas. Simulações ficam numa tabela à parte e nunca alteram o cadastro.
 """
 import collections
+import contextlib
+import contextvars
 import csv
 import datetime as dt
 import functools
@@ -109,9 +111,15 @@ def dia(iso):
 DADOS_UNIDADE = {"codigo": 20, "razao_social": 120, "cnpj": 18, "cidade": 80}  # campo: tamanho máximo
 
 
+_prontos = set()  # bancos já conferidos neste processo: criar tabelas e colunas a cada leitura custava a maior parte do tempo
+
+
 def conectar():
     con = sqlite3.connect(DB)
     con.row_factory = sqlite3.Row
+    banco = (str(DB), os.stat(DB).st_ino)  # arquivo trocado (backup restaurado) é conferido de novo
+    if banco in _prontos:
+        return con
     con.executescript(ESQUEMA)
     # Colunas acrescentadas depois (autoria): bancos antigos ganham a coluna na primeira conexão.
     for tabela, coluna in (("simulacao", "criada_por"), ("simulacao", "aprovada_por"), ("simulacao", "aprovada_em"), ("indisponibilidade", "lancado_por")):
@@ -125,6 +133,9 @@ def conectar():
     for coluna in ("regime", "rodizio"):
         if coluna not in {r[1] for r in con.execute("pragma table_info(turno)")}:
             con.execute(f"alter table turno add column {coluna} text")
+    con.execute("create index if not exists simulacao_mes on simulacao (unidade, ano, mes)")
+    con.commit()
+    _prontos.add(banco)
     return con
 
 
@@ -133,7 +144,24 @@ def normaliza(txt):
 
 
 # ------------------------------------------------------------------ configuração
+_lidas = contextvars.ContextVar("lidas", default=None)
+
+
+@contextlib.contextmanager
+def configs_de_uma_vez():
+    """Dentro dele, `config` responde de uma leitura só do banco. Para rotas que só leem e passam por todas as unidades."""
+    with conectar() as con:
+        marca = _lidas.set(dict(con.execute("select chave, valor from config").fetchall()))
+    try:
+        yield
+    finally:
+        _lidas.reset(marca)
+
+
 def config(chave, padrao=None):
+    lidas = _lidas.get()
+    if lidas is not None:
+        return json.loads(lidas[chave]) if chave in lidas else padrao
     with conectar() as con:
         r = con.execute("select valor from config where chave=?", (chave,)).fetchone()
     return json.loads(r["valor"]) if r else padrao
@@ -461,10 +489,11 @@ def unidades():
         us = [dict(r) for r in con.execute("select * from unidade order by ativa desc, tipo, nome")]
         n = dict(con.execute(f"select unidade, count(*) from colaborador where {ATIVO} group by unidade").fetchall())
         com_movimento = {r[0] for r in con.execute("select distinct unidade from movimento")}
-    for u in us:
-        u["colaboradores"] = n.get(u["nome"], 0)
-        u["tem_movimento"] = u["nome"] in com_movimento
-        u["folga_fixa"] = config(f"folga_fixa:{u['nome']}", [])
+    with configs_de_uma_vez():
+        for u in us:
+            u["colaboradores"] = n.get(u["nome"], 0)
+            u["tem_movimento"] = u["nome"] in com_movimento
+            u["folga_fixa"] = config(f"folga_fixa:{u['nome']}", [])
     return us
 
 

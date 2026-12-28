@@ -96,3 +96,11 @@ def test_aviso_do_mes_anterior_diz_o_que_da_para_fazer(cliente):
         return {a["tipo"] for a in api.montar(api.Pedido(unidade="Sul", ano=m // 12, mes=m % 12 + 1))["avisos"]}
     assert {"mês anterior", "sem turno"} <= tipos(1) and "aprovar mês anterior" not in tipos(1)
     assert "aprovar mês anterior" in tipos(2) and "mês anterior" not in tipos(2)
+
+
+def test_configs_de_uma_vez_le_igual_e_nao_guarda_depois():
+    cadastro.salvar_config("regras:Teste", {"evitar_fds": 1})
+    with cadastro.configs_de_uma_vez():
+        assert cadastro.config("regras:Teste") == {"evitar_fds": 1} and cadastro.config("nao existe", 7) == 7
+    cadastro.salvar_config("regras:Teste", {"evitar_fds": 2})
+    assert cadastro.config("regras:Teste") == {"evitar_fds": 2}

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Users } from "lucide-react";
-import { Vazio } from "@/components/blocos";
+import { Carregando, Vazio } from "@/components/blocos";
 import { Cabecalho } from "@/components/cabecalho";
 import { useSelecao } from "@/components/shell";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,8 @@ export function Topo({ sub, ...resto }: Omit<React.ComponentProps<typeof Cabecal
 
 /** Páginas que dependem da equipe, quando ela ainda não existe. */
 export function SemEquipe() {
-  const { usuario } = useSelecao();
+  const { usuario, prontas } = useSelecao();
+  if (!prontas) return <Carregando texto="Carregando…" />;  // ainda não dá para dizer que está vazia
   return <Vazio icone={Users} texto="Esta página usa a sua equipe, que ainda está vazia."
     acao={usuario?.papel === "admin" && <Button nativeButton={false} render={<Link href="/importar" />}>Trazer a equipe</Button>} />;
 }

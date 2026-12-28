@@ -370,14 +370,15 @@ def gerar(pessoas, dias, info, necessidade, minimo, regras, historico=None, fixo
 def validar(pessoas, dias, mes_dias, celulas, info, necessidade, minimo, regras, historico=None, partes=()):
     """Confere a escala (gerada ou editada) contra as regras. Não muda nada.
 
-    Devolve problemas [{nivel: erro|aviso, pessoa, data, regra, mensagem}], resumo por pessoa e cobertura.
+    Devolve problemas [{nivel: erro|aviso, pessoa, id, data, regra, mensagem}], resumo por pessoa e cobertura.
     """
     historico = historico or {}
     probs, resumo, mes = [], {}, set(mes_dias)
     br = lambda d: d.strftime("%d/%m")
 
-    def p_(nivel, pessoa, d, regra, msg):
-        probs.append({"nivel": nivel, "pessoa": pessoa, "data": d.isoformat() if d else None, "regra": regra, "mensagem": msg})
+    def p_(nivel, p, d, regra, msg):
+        # o id é que identifica: duas pessoas podem ter o mesmo nome
+        probs.append({"nivel": nivel, "pessoa": p and p["nome"], "id": p and p["id"], "data": d.isoformat() if d else None, "regra": regra, "mensagem": msg})
 
     turnos_usados = {}
     for p in pessoas:
@@ -393,29 +394,29 @@ def validar(pessoas, dias, mes_dias, celulas, info, necessidade, minimo, regras,
             est = [c[d] for d in s]
             if "X" in est or "O" in est:
                 if "O" in est:
-                    p_("aviso", nome, s[0], "remanejamento", f"Semana de {br(s[0])}: folgas na outra unidade precisam ser conferidas lá.")
+                    p_("aviso", p, s[0], "remanejamento", f"Semana de {br(s[0])}: folgas na outra unidade precisam ser conferidas lá.")
                 continue
             folgas = est.count("F") + sum(c[d] == "L" and fechado_vale_folga(info[d]) for d in s)
             if folgas < devidas:
                 extra = " Convocação sem folga compensatória na mesma semana." if "C" in est else ""
-                p_("erro", nome, s[0], "repouso semanal",
+                p_("erro", p, s[0], "repouso semanal",
                    f"Semana de {br(s[0])}: {folgas} folga(s); mínimo {devidas}.{extra}")
             elif t["ciclico"]:  # turno de dias fixos não escolhe o dia da folga
                 na_regra = sum(c[d] == "F" and d.weekday() in regras["folgas_dias"] or c[d] == "L" and fechado_vale_folga(info[d]) for d in s)
                 if na_regra < devidas:
-                    p_("aviso", nome, s[0], "dias da folga",
+                    p_("aviso", p, s[0], "dias da folga",
                        f"Semana de {br(s[0])}: {na_regra} folga(s) nos dias da regra ({cadastro.faixa_dias(regras['folgas_dias'])});"
                        f" o combinado são {devidas}.")
             h = sum(horas_no_dia(t, d) for d in s if c[d] in TRABALHO)
             if h > limite_semana(regras, s) + 1e-6:
-                p_("erro", nome, s[0], "jornada semanal", f"Semana de {br(s[0])}: {h:.1f}h; limite {limite_semana(regras, s)}h.")
+                p_("erro", p, s[0], "jornada semanal", f"Semana de {br(s[0])}: {h:.1f}h; limite {limite_semana(regras, s)}h.")
         for d in [mes_dias[0] - dt.timedelta(days=1), *mes_dias]:
             amanha = d + dt.timedelta(days=1)
             if amanha not in mes or c[amanha] not in TRABALHO or c.get(d, hist.get(d)) not in TRABALHO:
                 continue
             descanso = descanso_entre(t, d)
             if descanso is not None and descanso < regras["interjornada_h"]:
-                p_("erro", nome, amanha, "interjornada", f"Sai às {horario(t, d)[1]} em {br(d)} e entra às {horario(t, amanha)[0]} em {br(amanha)}:"
+                p_("erro", p, amanha, "interjornada", f"Sai às {horario(t, d)[1]} em {br(d)} e entra às {horario(t, amanha)[0]} em {br(amanha)}:"
                    f" {max(0, descanso):.0f}h de descanso; mínimo {regras['interjornada_h']}h.")
         # Dias seguidos
         seq, ini = 0, None
@@ -424,7 +425,7 @@ def validar(pessoas, dias, mes_dias, celulas, info, necessidade, minimo, regras,
             if e in TRABALHO:
                 seq, ini = seq + 1, ini or d
                 if seq == regras["max_dias_seguidos"] + 1 and d in mes and not eh_plantao(p):
-                    p_("erro", nome, d, "dias seguidos", f"{seq} dias seguidos de trabalho desde {br(ini)}; máximo {regras['max_dias_seguidos']}.")
+                    p_("erro", p, d, "dias seguidos", f"{seq} dias seguidos de trabalho desde {br(ini)}; máximo {regras['max_dias_seguidos']}.")
             elif e != "O":
                 seq, ini = 0, None
         # Folgas seguidas (turno de dias fixos e ciclos não escolhem a folga)
@@ -434,37 +435,37 @@ def validar(pessoas, dias, mes_dias, celulas, info, necessidade, minimo, regras,
                 passou = seguidos[regras["max_folgas_seguidas"]:]
                 # só dias sem expediente em sequência (ex.: Carnaval fechado) não é problema da escala
                 if descanso and any(d in mes for d, _ in passou) and any(e == "F" for _, e in seguidos):
-                    p_("aviso", nome, next(d for d, _ in passou if d in mes), "folgas seguidas",
+                    p_("aviso", p, next(d for d, _ in passou if d in mes), "folgas seguidas",
                        f"{len(seguidos)} dias seguidos de folga ({br(seguidos[0][0])} a {br(seguidos[-1][0])}); máximo {regras['max_folgas_seguidas']}.")
         if eh_plantao(p):
             plantoes, volta = [d for d, e in linha if e in TRABALHO], ciclo(p)[1]
             for d0, d1 in zip(plantoes, plantoes[1:]):
                 # os plantões do mês anterior só contam se ela já fazia esta escala
                 if (d1 - d0).days < volta and d1 in mes and (d0 in mes or p.get("ancora")):
-                    p_("erro", nome, d1, "descanso entre plantões",
+                    p_("erro", p, d1, "descanso entre plantões",
                        f"Trabalha em {br(d0)} e {br(d1)}: no {t['regime']} são {t['regime'].split('x')[1]}h de descanso depois de cada plantão.")
             presentes = [d for d in mes_dias if c[d] not in ("X", "O")]
             h = sum(horas_no_dia(t, d) for d in presentes if c[d] in TRABALHO)
             media, limite = h * 7 / len(presentes) if presentes else 0, limite_semana(regras, mes_dias)
             if media > limite + 1e-6 and media_do_plantao(t) <= limite + 1e-6:  # se o tipo já passa do limite, o turno é que avisa
-                p_("aviso", nome, None, "média de horas", f"Média de {media:.1f}h por semana no mês; limite {limite}h. O que passar é compensado ou pago como hora extra, conforme a convenção.")
+                p_("aviso", p, None, "média de horas", f"Média de {media:.1f}h por semana no mês; limite {limite}h. O que passar é compensado ou pago como hora extra, conforme a convenção.")
         for d in sorted(p.get("pedidos", ())):
             if d in mes and c[d] in TRABALHO:
-                p_("aviso", nome, d, "pedido de folga", f"Pediu folga em {br(d)} e ficou trabalhando.")
+                p_("aviso", p, d, "pedido de folga", f"Pediu folga em {br(d)} e ficou trabalhando.")
         # Domingos
         a_cada = domingo_a_cada(p, regras)
         doms = [(d, e) for d, e in linha if d.weekday() == 6]
         for k in range(len(doms) - a_cada + 1):
             jan = doms[k:k + a_cada]
             if jan[-1][0] in mes and all(e in TRABALHO for _, e in jan):
-                p_("erro", nome, jan[-1][0], "domingo",
+                p_("erro", p, jan[-1][0], "domingo",
                    f"Sem domingo de folga em {a_cada} semanas seguidas (até {br(jan[-1][0])})"
                    + (" — CLT art. 386." if a_cada == regras["domingo_mulher_a_cada"] else "."))
         for d in mes_dias:
             if info[d].get("fechado") and c[d] in TRABALHO:
-                p_("aviso", nome, d, "sem expediente", f"Escalada em {br(d)}, dia sem expediente na unidade.")
+                p_("aviso", p, d, "sem expediente", f"Escalada em {br(d)}, dia sem expediente na unidade.")
             if c[d] == "C":
-                p_("aviso", nome, d, "convocação", f"Convocada em {br(d)}, dia de folga: pagar em dobro ou dar folga na mesma semana. Validar com o DP.")
+                p_("aviso", p, d, "convocação", f"Convocada em {br(d)}, dia de folga: pagar em dobro ou dar folga na mesma semana. Validar com o DP.")
         resumo[pid] = {
             "folgas": sum(c[d] == "F" for d in mes_dias),
             "domingos_folga": sum(c[d] in ("F", "X", "L") for d in mes_dias if d.weekday() == 6),

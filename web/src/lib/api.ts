@@ -37,7 +37,7 @@ export type Rodizio = { horarios: [string, string][]; semanas: number };
 export type TurnoDia = { id: string; nome: string; inicio: string; fim: string };
 export type Cobertura = { escalados: number; minimo: number; necessario: number; turnos?: Record<string, { escalados: number; minimo: number }> };
 
-export type Problema = { nivel: "erro" | "aviso"; pessoa: string | null; data: string | null; regra: string; mensagem: string };
+export type Problema = { nivel: "erro" | "aviso"; pessoa: string | null; id: string | null; data: string | null; regra: string; mensagem: string };
 
 /** Quem faz 12x36 no cenário. A saída é sempre 12h depois da entrada. */
 export type Escala12x36 = { pessoas: string[]; entrada: string; intervalo_min: number };

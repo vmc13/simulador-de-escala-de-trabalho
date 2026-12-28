@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { ChevronRight, Copy, Folder, FolderOpen, History, Star, Trash2 } from "lucide-react";
 import { cn } from "cn";
+import { AosPoucos } from "@/components/aos-poucos";
 import { BuscaUnidade } from "@/components/seletor-unidade";
 import { achaUnidade, MUITAS } from "@/lib/unidades";
 import { Carregando, Falha, Vazio } from "@/components/blocos";
@@ -66,6 +67,9 @@ export default function PaginaCenarios() {
 
   if (erro) return <Falha erro={erro} denovo={atualizar} />;
   if (!lista) return <Carregando texto="Carregando escalas…" />;
+  const porUnidade = Map.groupBy(lista, (s) => s.unidade);
+  // As pastas vazias vão para o fim: quem procura uma escala quer as que têm.
+  const pastas = unidades.filter((u) => achaUnidade(u, busca)).sort((a, b) => Number(porUnidade.has(b.nome)) - Number(porUnidade.has(a.nome)));
   return (
     <div className="mx-auto max-w-5xl space-y-4 pb-16">
       <Topo
@@ -75,8 +79,9 @@ export default function PaginaCenarios() {
       {!lista.length && <Vazio icone={FolderOpen} texto={edita ? "Nenhuma escala salva ainda. Em Escala do mês, clique em Salvar escala: ela aparece aqui." : "Nenhuma escala salva ainda. Quando o DP salvar uma, ela aparece aqui."} />}
       <div className="space-y-3">
         {unidades.length > MUITAS && <BuscaUnidade valor={busca} aoMudar={setBusca} />}
-        {unidades.filter((u) => achaUnidade(u, busca)).map((u) => {
-          const daqui = lista.filter((s) => s.unidade === u.nome);
+        {!pastas.length && <p className="text-sm text-muted-foreground">Nenhuma unidade com essa busca.</p>}
+        <AosPoucos itens={pastas} chave={busca} por={50}>{(parte) => parte.map((u) => {
+          const daqui = porUnidade.get(u.nome) ?? [];
           const aberta = abertas.has(u.nome);
           const meses = [...new Set(daqui.map((s) => s.ano * 12 + s.mes - 1))].sort((a, b) => b - a);
           return (
@@ -97,8 +102,9 @@ export default function PaginaCenarios() {
                         <h2 className="text-sm font-medium text-muted-foreground">{MESES[m % 12]} de {Math.floor(m / 12)}</h2>
                         <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => setHistorico({ unidade: u.nome, ano: Math.floor(m / 12), mes: (m % 12) + 1 })}><History /> Quem fez o quê</Button>
                       </div>
-                      <ul className="divide-y">
-                        {daqui.filter((s) => s.ano * 12 + s.mes - 1 === m).map((s) => {
+                      {/* a aprovada primeiro; depois as mais novas */}
+                      <AosPoucos por={6} itens={daqui.filter((s) => s.ano * 12 + s.mes - 1 === m).sort((a, b) => b.base - a.base)}>{(versoes) => <ul className="divide-y">
+                        {versoes.map((s) => {
                           const passado = !abreNaEscala(s.ano, s.mes);
                           return (
                             <li key={s.id} className="flex flex-wrap items-center gap-3 py-2.5">
@@ -124,14 +130,14 @@ export default function PaginaCenarios() {
                             </li>
                           );
                         })}
-                      </ul>
+                      </ul>}</AosPoucos>
                     </section>
                   ))}
                 </div>
               )}
             </Card>
           );
-        })}
+        })}</AosPoucos>
       </div>
 
       {replicar && <ReplicarDialog key={replicar.id} salvo={replicar} fechar={() => setReplicar(null)}

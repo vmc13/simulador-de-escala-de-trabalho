@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Pencil, Upload } from "lucide-react";
+import { AosPoucos } from "@/components/aos-poucos";
 import { Escolha } from "@/components/escolha";
 import { InfoTip } from "@/components/info-tip";
 import { DiasSemana } from "@/components/segmentado";
@@ -27,15 +28,16 @@ export default function PaginaUnidades() {
   const { todasUnidades: unidades, aparencia } = useSelecao();
   const { ocupado, rodar } = useAcao();
   const [busca, setBusca] = useState("");
+  const visiveis = unidades.filter((u) => achaUnidade(u, busca));
   const [editando, setEditando] = useState<Unidade | null>(null);
   const editar = (u: Unidade, campos: object) => rodar(() => api(`/unidades/${encodeURIComponent(u.nome)}`, { metodo: "PUT", corpo: campos }), `${u.nome} atualizada`);
   return (
     <div className="mx-auto max-w-5xl space-y-4 pb-16">
       <Topo acao={unidades.length > 0 && <Button variant="outline" nativeButton={false} render={<Link href="/importar?o=unidades" />}><Upload /> Importar dados das unidades</Button>} />
       {unidades.length > MUITAS && <BuscaUnidade valor={busca} aoMudar={setBusca} />}
-      {!unidades.length ? <SemEquipe /> : (
+      {!unidades.length ? <SemEquipe /> : !visiveis.length ? <p className="text-sm text-muted-foreground">Nenhuma unidade com essa busca.</p> : <AosPoucos itens={visiveis} chave={busca} por={50}>{(parte) => (
         <div className="grid gap-3 md:grid-cols-2">
-          {unidades.filter((u) => achaUnidade(u, busca)).map((u) => (
+          {parte.map((u) => (
             <Card key={u.nome} size="sm">
               <CardHeader className="flex flex-row items-center justify-between gap-2">
                 <CardTitle className="text-base">{u.nome} <span className="text-sm font-normal text-muted-foreground">{plural(u.colaboradores, "pessoa", "pessoas")}</span></CardTitle>
@@ -69,7 +71,7 @@ export default function PaginaUnidades() {
             </Card>
           ))}
         </div>
-      )}
+      )}</AosPoucos>}
       <p className="text-xs text-muted-foreground">Para criar uma unidade, escreva o nome dela em uma pessoa. Desligada, ela some das escalas, mas os dados ficam guardados.</p>
       {editando && (
         <Dialog open onOpenChange={(o) => !o && setEditando(null)}>

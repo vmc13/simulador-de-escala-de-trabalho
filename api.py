@@ -40,9 +40,19 @@ def _versao():
 
 
 @lru_cache(maxsize=32)
+def _calendario(datas):
+    cal = previsao.calendario(json.loads(datas))
+    return cal, dict(zip(cal.data.dt.date, cal.loja_fecha))
+
+
+def calendario(unidade=None):
+    """(calendário, {dia: fecha}) da unidade. Feriado municipal vale só nas marcadas; as que têm as mesmas datas usam o mesmo."""
+    return _calendario(json.dumps([d for d in cadastro.datas() if not unidade or not d["unidades"] or unidade in d["unidades"]]))
+
+
+@lru_cache(maxsize=32)
 def _base(versao, unidade):
-    # Feriado municipal vale só nas unidades marcadas: cada unidade tem o próprio calendário.
-    cal = previsao.calendario([d for d in cadastro.datas() if not unidade or not d["unidades"] or unidade in d["unidades"]])
+    cal, _ = calendario(unidade)
     return previsao.diario([x for x in cadastro.movimento() if unidade in (None, x[1])], cal), cal
 
 
@@ -84,8 +94,7 @@ def loja_da_demanda(u):
 
 def fechamentos(u, dias):
     """Dias em que a unidade não tem expediente: o marcado no simulador ou, sem marcação, o calendário."""
-    _, cal = base(u["nome"])
-    fecha = dict(zip(cal.data.dt.date, cal.loja_fecha))
+    _, fecha = calendario(u["nome"])
     marcado = cadastro.config("expediente", {})
     return {d for d in dias if (u["nome"] in marcado[d.isoformat()] if d.isoformat() in marcado else fecha.get(d) == 2 or fecha.get(d) == 1 and u["tipo"] == "loja")}
 
@@ -643,6 +652,7 @@ def salvar_aparencia(novos: dict):
 
 
 @app.get("/api/inicio")
+@cadastro.configs_de_uma_vez()
 def inicio(request: Request, ano: Ano, mes: Mes):
     """O que a tela Início precisa: os primeiros passos, a situação de cada unidade no mês e as ausências."""
     quem = acesso.usuario(request)
@@ -676,6 +686,7 @@ async def importar_escala(arquivo: UploadFile, request: Request):
 
 
 @app.get("/api/config")
+@cadastro.configs_de_uma_vez()
 def ler_config():
     prod, calc, calc_loja = produtividade()
     setores = sorted({c["setor"] for c in cadastro.colaboradores() if c["setor"]})
@@ -739,10 +750,11 @@ def salvar_config(c: Config):
 
 
 @app.get("/api/expediente")
+@cadastro.configs_de_uma_vez()
 def ler_expediente(ano: Ano, mes: Mes | None = None):
     """Datas do calendário no ano (ou mês), mais as marcadas, com as unidades sem expediente em cada uma."""
     no_periodo = lambda d: d.year == ano and mes in (None, d.month)
-    _, cal = base()
+    cal, _ = calendario()
     no_cal = {r.data.date(): r for r in cal[cal.data.dt.year == ano].itertuples() if no_periodo(r.data)}
     marcados = {dt.date.fromisoformat(x) for x in cadastro.config("expediente", {})}
     dias = sorted(set(no_cal) | {d for d in marcados if no_periodo(d)})

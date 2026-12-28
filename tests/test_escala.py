@@ -522,3 +522,12 @@ def test_troca_de_horario_sem_descanso_e_apontada():
     v = escala.validar([p], dias, [d for d in dias if d.month == 1], cel, info(dias), {}, {}, REGRAS)
     trocas = erros(v, "interjornada")
     assert trocas and all(dt.date.fromisoformat(x["data"]).weekday() == 0 for x in trocas) and "8h de descanso" in trocas[0]["mensagem"]
+
+
+def test_homonimas_tem_problemas_separados():
+    """Duas pessoas com o mesmo nome: o problema de uma não aparece na outra."""
+    ps = pessoas(2, nome="Ana Paula")
+    dias = escala.horizonte(2027, 1)
+    cel = {p["id"]: {d: "T" if p is ps[0] or d.weekday() < 5 else "F" for d in dias} for p in ps}
+    v = escala.validar(ps, dias, [d for d in dias if d.month == 1], cel, info(dias), {}, {}, REGRAS)
+    assert {p["id"] for p in erros(v)} == {ps[0]["id"]} and {p["pessoa"] for p in erros(v)} == {"Ana Paula"}

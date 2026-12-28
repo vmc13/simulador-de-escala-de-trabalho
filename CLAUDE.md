@@ -10,7 +10,9 @@ Sistema de escalas de trabalho para empresas de qualquer ramo, vendido como prod
 - **Aviso com solução**: `avisar(tipo, texto)` em `api.montar` e a página que resolve em `SOLUCAO` (`lib/regras.ts`), que vira botão para quem tem acesso. Aviso novo = as duas coisas.
 - Regras: `components/pagina-regras.tsx` monta `/folgas`, `/horas` e `/preferencias` a partir dos grupos de `components/regra.tsx`.
 - **Personalizar** (`cadastro.aparencia`): nome, logo, cor, a palavra do movimento (`useSelecao().aparencia.movimento`, nunca escrever "movimento" fixo na tela), usar ou não previsão, motivos de ausência.
-- **Listas que crescem com o cliente** (unidades, pessoas, setores): pensar em 200 itens, não em 3. Escolher uma unidade = `SeletorUnidade` (janela com busca); marcar várias = `MarcarUnidades`; mostrar nomes = `NomesUnidades` ou `resumoNomes`. Nunca abas ou botões lado a lado, um por unidade. Acima de `MUITAS` (`lib/unidades.ts`), a lista ganha busca.
+- **Listas que crescem com o cliente** (unidades, pessoas, setores): pensar em 200 itens, não em 3. Escolher uma unidade = `SeletorUnidade` (janela com busca); marcar várias = `MarcarUnidades`; mostrar nomes = `NomesUnidades` ou `resumoNomes`. Nunca abas ou botões lado a lado, um por unidade. Acima de `MUITAS` (`lib/unidades.ts`), a lista ganha busca, e lista longa vai dentro de `AosPoucos` ("Mostrar mais"). Num formulário, a busca esconde a linha (`hidden`), não tira: o que some da tela tem de continuar sendo salvo.
+- **Pessoa se identifica pelo id, nunca pelo nome** (há homônimos): problemas da escala, destaque e escolha usam o id. Na tela, `distintivo` (`lib/pessoas.ts`) mostra matrícula ou admissão, e `achaPessoa` busca por elas.
+- Rota que passa por todas as unidades lê as configurações com `@cadastro.configs_de_uma_vez()`, só em rota que não grava.
 
 ## Como os dados entram (Importar planilhas)
 - Três caminhos: arquivo de outro sistema (a pessoa diz qual coluna é qual), planilha modelo ou IA externa (pedido pronto em `lib/pedido-ia.ts`, a resposta é colada na tela). O sistema não chama nenhuma IA.

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { AosPoucos } from "@/components/aos-poucos";
 import { Aviso } from "@/components/aviso";
 import { Vazio } from "@/components/blocos";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -27,8 +28,8 @@ export function HistoricoEscala({ unidade, ano, mes, fechar }: { unidade: string
         {erro && <Aviso tipo="erro">{erro}</Aviso>}
         {!lista ? !erro && <p className="text-sm text-muted-foreground">Carregando…</p>
           : !lista.length ? <Vazio texto="Nada registrado neste mês. O que foi feito antes de o registro existir não aparece." />
-          : <ul className="max-h-[60vh] divide-y overflow-y-auto text-sm">
-            {lista.map((r, i) => (
+          : <div className="max-h-[60vh] overflow-y-auto"><AosPoucos itens={lista}>{(parte) => <ul className="divide-y text-sm">
+            {parte.map((r, i) => (
               <li key={i} className="flex gap-2.5 py-2">
                 <span className={`mt-1.5 size-2 shrink-0 rounded-full ${COR[r.acao]}`} />
                 <div className="min-w-0">
@@ -37,7 +38,7 @@ export function HistoricoEscala({ unidade, ano, mes, fechar }: { unidade: string
                 </div>
               </li>
             ))}
-          </ul>}
+          </ul>}</AosPoucos></div>}
       </DialogContent>
     </Dialog>
   );

@@ -2,6 +2,9 @@
 
 import { useState } from "react";
 import { Plus } from "lucide-react";
+import { AosPoucos } from "@/components/aos-poucos";
+import { BuscaUnidade } from "@/components/seletor-unidade";
+import { useSelecao } from "@/components/shell";
 import { Aviso } from "@/components/aviso";
 import { Vazio } from "@/components/blocos";
 import { InfoTip } from "@/components/info-tip";
@@ -13,6 +16,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { ModeloFolga, Regras } from "@/lib/api";
+import { achaUnidade, MUITAS, semAcento } from "@/lib/unidades";
 
 const QUEM = [["todos", "Todos"], ["M", "Homens"], ["F", "Mulheres"]] as const;
 const NOVO: ModeloFolga = { nome: "", todos: [], M: [], F: [], unidades: [] };
@@ -25,6 +29,11 @@ export function ModelosFolga({ modelos, unidades, regras, salvar }: {
   modelos: ModeloFolga[]; unidades: string[]; regras: Regras; salvar: (m: ModeloFolga[]) => Promise<boolean>;
 }) {
   const [editando, setEditando] = useState<number | null>(null);  // índice; modelos.length = novo
+  const { todasUnidades } = useSelecao();
+  const [busca, setBusca] = useState("");
+  const daBusca = new Set(busca.trim() ? todasUnidades.filter((u) => achaUnidade(u, busca)).map((u) => u.nome) : []);
+  // guarda a posição na lista inteira: é por ela que se edita
+  const achados = modelos.map((m, i) => ({ m, i })).filter(({ m }) => semAcento(m.nome).includes(semAcento(busca).trim()) || m.unidades.some((u) => daBusca.has(u)));
   const fechar = () => setEditando(null);
   return (
     <Card size="sm">
@@ -37,8 +46,11 @@ export function ModelosFolga({ modelos, unidades, regras, salvar }: {
       <CardContent>
         {modelos.length === 0
           ? <Vazio texto="Nenhum modelo ainda. Exemplo: “Sem folga sexta e sábado”, aplicado às unidades Centro e Norte." />
-          : <ul className="divide-y">
-            {modelos.map((m, i) => (
+          : <div className="space-y-3">
+            {modelos.length > MUITAS && <BuscaUnidade aria-label="Buscar modelo ou unidade" placeholder="Modelo ou unidade" valor={busca} aoMudar={setBusca} />}
+            {!achados.length && <p className="text-sm text-muted-foreground">Nenhum modelo com essa busca.</p>}
+            <AosPoucos itens={achados} chave={busca} por={50}>{(parte) => <ul className="divide-y">
+            {parte.map(({ m, i }) => (
               <li key={m.nome} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
                 <div className="min-w-0 space-y-1">
                   <div className="text-sm font-medium">{m.nome}</div>
@@ -51,7 +63,7 @@ export function ModelosFolga({ modelos, unidades, regras, salvar }: {
                 <Button size="sm" variant="outline" onClick={() => setEditando(i)}>Editar</Button>
               </li>
             ))}
-          </ul>}
+          </ul>}</AosPoucos></div>}
       </CardContent>
       {editando !== null && (
         <Editor key={editando} inicial={modelos[editando] ?? NOVO} outros={modelos.filter((_, i) => i !== editando)} unidades={unidades} regras={regras} fechar={fechar}

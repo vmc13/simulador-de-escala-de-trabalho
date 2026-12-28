@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import {
   ArrowRight, CalendarHeart, CalendarX2, Check, ChevronRight, CircleAlert, Copy, Download, FolderOpen, History, Info, PencilLine, Plus, RefreshCw, Save,
@@ -21,6 +22,8 @@ import { abreNaEscala, useSelecao } from "@/components/shell";
 import { Aviso } from "@/components/aviso";
 import { Carregando, Falha, Vazio } from "@/components/blocos";
 import { Topo } from "@/components/topo";
+import { achaPessoa, distintivo, repetidos } from "@/lib/pessoas";
+import { BuscaUnidade } from "@/components/seletor-unidade";
 import { SeletorColaborador, type Colab } from "@/components/seletor-colaborador";
 import { Escolha } from "@/components/escolha";
 import { nomeDoTipo } from "@/lib/turno";
@@ -207,7 +210,7 @@ export default function PaginaEscala() {
     setDestaque(d);
     setPainel("");
     if (vista === "dia") setVista("pessoa");
-    const p = esc?.pessoas.find((x) => x.nome === d?.pessoa);
+    const p = esc?.pessoas.find((x) => x.id === d?.id);
     if (p) setTimeout(() => document.getElementById(d?.data ? `cel-${p.id}-${d.data}` : `pes-${p.id}`)?.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" }), 250);
   }
 
@@ -283,7 +286,7 @@ export default function PaginaEscala() {
           )}
           {!celular || vista === "grade" ? <Grade esc={esc} editar={editar} destaque={destaque} />
             : vista === "dia" ? <EscalaDia esc={esc} dia={dia} mudarDia={setDia} editar={editar} />
-            : <EscalaPessoa key={destaque?.pessoa} esc={esc} destaque={destaque} editar={editar} />}
+            : <EscalaPessoa key={destaque?.id} esc={esc} destaque={destaque} editar={editar} />}
           {carregando && <Carregando sobreposto texto="Montando a escala…" />}
         </div>
       ) : carregando ? <Carregando esqueleto texto="Montando a escala…" /> : !erro && <Vazio texto="Sem escala para este mês." />}
@@ -407,23 +410,44 @@ function Legenda() {
   );
 }
 
+/** Daqui para cima, a grade ganha busca e abre só o primeiro setor: cada pessoa são 30 e poucas células. */
+const MUITA_GENTE = 100, COM_BUSCA = 20;
+
 function Grade({ esc, editar, destaque }: { esc: Escala; editar: (p: Pessoa, d: string, novo: string) => void; destaque: Destaque }) {
   const { movimento } = useSelecao().aparencia;
   const dias = esc.dias.filter((d) => d.no_mes);
-  const [recolhidos, setRecolhidos] = useState<Set<string>>(new Set());
+  const muitaGente = esc.pessoas.length > MUITA_GENTE;
+  const [recolhidos, setRecolhidos] = useState<Set<string>>(() => new Set(muitaGente ? setoresDe(esc).slice(1) : []));
+  const [busca, setBusca] = useState("");
   const setores = useMemo(() => setoresDe(esc), [esc]);
+  const achadas = useMemo(() => (busca.trim() ? esc.pessoas.filter((p) => achaPessoa(p, busca) || p.id === destaque?.id) : esc.pessoas), [esc, busca, destaque?.id]);
+  // No papel sai a equipe inteira, mesmo com setor recolhido ou busca na tela.
+  const [papel, setPapel] = useState(false);
+  useEffect(() => {
+    const antes = () => flushSync(() => setPapel(true)), depois = () => setPapel(false);
+    window.addEventListener("beforeprint", antes);
+    window.addEventListener("afterprint", depois);
+    return () => { window.removeEventListener("beforeprint", antes); window.removeEventListener("afterprint", depois); };
+  }, []);
+  const buscando = busca.trim() !== "" && !papel;
   const probs = useMemo(() => problemasPorCelula(esc), [esc]);
+  const rep = useMemo(() => repetidos(esc.pessoas), [esc]);
   // Faixa de calor: do dia mais fraco (claro) ao mais forte (escuro) do mês.
   const volumes = dias.filter((d) => !d.fechado && d.pedidos != null).map((d) => d.pedidos!);
   const [minPed, maxPed] = [Math.min(...volumes), Math.max(...volumes)];
   const calor = (v: number) => 0.12 + 0.83 * (maxPed > minPed ? (v - minPed) / (maxPed - minPed) : 0.5);
   const temDemanda = dias.some((d) => d.pedidos != null);
   const fundoDia = (d: (typeof dias)[number]) => d.fechado ? "bg-red-100" : d.feriado ? "bg-violet-100" : d.nivel === "Pico" ? "bg-orange-50" : d.dsem >= 5 ? "bg-muted/60" : "";
-  const setorDestacado = esc.pessoas.find((p) => p.nome === destaque?.pessoa)?.setor;
+  const setorDestacado = esc.pessoas.find((p) => p.id === destaque?.id)?.setor;
   const alternar = (s: string) => setRecolhidos((r) => { const n = new Set(r); if (n.has(s)) n.delete(s); else n.add(s); return n; });
 
   return (
     <Card className="gap-0 overflow-hidden py-0 print:overflow-visible print:rounded-none print:ring-0">
+      {esc.pessoas.length > COM_BUSCA && <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2 print:hidden">
+        <div className="w-full sm:w-72"><BuscaUnidade aria-label="Buscar pessoa na escala" placeholder="Nome, matrícula ou cargo" valor={busca} aoMudar={setBusca} /></div>
+        {buscando ? <span role="status" className="text-xs text-muted-foreground">{plural(achadas.length, "pessoa encontrada", "pessoas encontradas")}</span>
+          : setores.length > 1 && <Button size="sm" variant="ghost" onClick={() => setRecolhidos(recolhidos.size ? new Set() : new Set(setores))}>{recolhidos.size ? "Abrir todos os setores" : "Recolher os setores"}</Button>}
+      </div>}
       <Legenda />
       <div className="max-h-[70vh] overflow-auto print:max-h-none print:overflow-visible">
         <table className="w-full border-separate border-spacing-0 text-xs print:table-fixed print:text-[10px]">
@@ -456,10 +480,11 @@ function Grade({ esc, editar, destaque }: { esc: Escala; editar: (p: Pessoa, d: 
           </thead>
           <tbody>
             {setores.map((setor) => {
-              const ps = esc.pessoas.filter((p) => p.setor === setor);
+              const ps = (buscando ? achadas : esc.pessoas).filter((p) => p.setor === setor);
+              if (buscando && !ps.length) return null;
               const cob = esc.cobertura[setor] ?? {};
               const def = esc.deficit[setor];
-              const recolhido = recolhidos.has(setor) && setorDestacado !== setor;
+              const recolhido = !buscando && !papel && recolhidos.has(setor) && setorDestacado !== setor;
               const minimo = textoMinimo(esc.minimo[setor]);
               return [
                 <tr key={`h-${setor}`} id={`setor-${setor}`} className="scroll-mt-24 print:break-inside-avoid print:break-after-avoid">
@@ -478,9 +503,9 @@ function Grade({ esc, editar, destaque }: { esc: Escala; editar: (p: Pessoa, d: 
                 </tr>,
                 ...(recolhido ? [] : ps.map((p) => {
                   const r = esc.resumo[p.id];
-                  const geral = probs.get(`${p.nome}|`);
+                  const geral = probs.get(`${p.id}|`);
                   const semDomingo = r && r.domingos > 0 && r.domingos_folga === 0;
-                  const pessoaDestacada = destaque?.pessoa === p.nome && !destaque.data;
+                  const pessoaDestacada = destaque?.id === p.id && !destaque.data;
                   return (
                     <tr key={p.id} id={`pes-${p.id}`} className="group print:break-inside-avoid">
                       <td className={cn("sticky left-0 z-10 max-w-28 border-b bg-background px-2 py-1 group-hover:bg-muted md:max-w-none md:px-3 print:px-1! print:py-0", pessoaDestacada && "bg-sky-100")}>
@@ -495,15 +520,16 @@ function Grade({ esc, editar, destaque }: { esc: Escala; editar: (p: Pessoa, d: 
                           {semDomingo && <span className="print:hidden" title={`Nenhum domingo de folga no mês (0/${r.domingos})`}><CalendarX2 className="size-3.5 text-red-600" /></span>}
                           {geral && <span className="print:hidden" title={geral.join("\n")}><CircleAlert className="size-3.5 text-red-600" /></span>}
                         </div>
+                        {rep.has(p.nome) && <div className="text-[10px] text-muted-foreground print:text-[8px]">{distintivo(p.id)}</div>}
                         {p.origem !== "cadastro" && <div className="text-[10px] text-sky-700">{p.origem}</div>}
                       </td>
                       {dias.map((d) => {
                         const e = esc.celulas[p.id]?.[d.data] ?? "T";
                         return (
                           <td key={d.data} className={cn("h-7 border-b border-l p-0 text-center print:h-auto", fundoDia(d))}>
-                            <Celula id={`cel-${p.id}-${d.data}`} estado={e} entrada={p.horarios?.[d.data]?.[0]} msg={probs.get(`${p.nome}|${d.data}`)}
+                            <Celula id={`cel-${p.id}-${d.data}`} estado={e} entrada={p.horarios?.[d.data]?.[0]} msg={probs.get(`${p.id}|${d.data}`)}
                               titulo={[`${dataBR(d.data)} · ${ESTADO[e]?.titulo}`, "TC".includes(e) && p.horarios?.[d.data]?.join(" às "), d.data_especial].filter(Boolean).join("\n")}
-                              destacada={destaque?.pessoa === p.nome && destaque.data === d.data}
+                              destacada={destaque?.id === p.id && destaque.data === d.data}
                               escolher={(novo) => editar(p, d.data, novo)} />
                           </td>
                         );
@@ -750,12 +776,13 @@ function Problemas({ aberto, fechar, esc, mostrar }: { aberto: boolean; fechar: 
   const grupos = useMemo(() => {
     const m = new Map<string, Problema[]>();
     for (const p of [...esc.problemas].sort((a, b) => (a.nivel === b.nivel ? 0 : a.nivel === "erro" ? -1 : 1))) {
-      const k = p.pessoa ?? "";
+      const k = p.id ?? "";
       m.set(k, [...(m.get(k) ?? []), p]);
     }
     // Quem tem mais erros primeiro; os gerais (sem pessoa) no fim.
     return [...m.entries()].sort(([a, x], [b, y]) => (a ? 0 : 1) - (b ? 0 : 1) || y.filter((p) => p.nivel === "erro").length - x.filter((p) => p.nivel === "erro").length);
   }, [esc.problemas]);
+  const nomes = new Map(esc.pessoas.map((p) => [p.id, p.nome])), rep = repetidos(esc.pessoas);
   const r = esc.regras;
   return (
     <Sheet open={aberto} onOpenChange={(o) => !o && fechar()}>
@@ -770,10 +797,10 @@ function Problemas({ aberto, fechar, esc, mostrar }: { aberto: boolean; fechar: 
         </SheetHeader>
         <div className="flex-1 space-y-3 overflow-y-auto px-4 pb-4">
           <ComoResolver problemas={esc.problemas} />
-          {grupos.map(([pessoa, lista]) => (
-            <section key={pessoa}>
+          {grupos.map(([id, lista]) => (
+            <section key={id}>
               <h3 className="mb-1 flex items-center gap-2 text-sm font-medium">
-                {pessoa ? <button type="button" className="hover:underline" onClick={() => mostrar({ pessoa, data: null })}>{pessoa}</button> : "Geral"}
+                {id ? <button type="button" className="text-left hover:underline" onClick={() => mostrar({ id, data: null })}>{nomes.get(id) ?? lista[0].pessoa}{rep.has(nomes.get(id) ?? "") && <span className="font-normal text-muted-foreground"> · {distintivo(id)}</span>}</button> : "Geral"}
                 <span className="text-xs font-normal text-muted-foreground">{lista.length}</span>
               </h3>
               <ul className="space-y-0.5">
@@ -785,8 +812,8 @@ function Problemas({ aberto, fechar, esc, mostrar }: { aberto: boolean; fechar: 
                   </>;
                   return (
                     <li key={i}>
-                      {pessoa ? (
-                        <button type="button" onClick={() => mostrar({ pessoa, data: p.data })} className="flex w-full items-start gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-muted">{conteudo}</button>
+                      {id ? (
+                        <button type="button" onClick={() => mostrar({ id, data: p.data })} className="flex w-full items-start gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-muted">{conteudo}</button>
                       ) : <div className="flex items-start gap-2 px-2 py-1 text-sm">{conteudo}</div>}
                     </li>
                   );

@@ -3,12 +3,14 @@
 import { useState } from "react";
 import { Plus } from "lucide-react";
 import { NomesUnidades } from "@/components/marcar-unidades";
-import { SeletorUnidade } from "@/components/seletor-unidade";
+import { AosPoucos } from "@/components/aos-poucos";
+import { BuscaUnidade, SeletorUnidade } from "@/components/seletor-unidade";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { Unidade } from "@/lib/api";
+import { achaUnidade, MUITAS } from "@/lib/unidades";
 
 export type Diferenca = { nome: string; valor: string; padrao: string };
 
@@ -20,6 +22,8 @@ export function PorUnidade({ unidades, diferencas, campos, salvar }: {
 }) {
   const [alvo, setAlvo] = useState<string | null>(null);  // "" = criar (ainda sem unidade escolhida)
   const proprias = unidades.filter((u) => diferencas(u.nome).length > 0);
+  const [busca, setBusca] = useState("");
+  const achadas = proprias.filter((u) => achaUnidade(u, busca));
   const livres = unidades.filter((u) => !diferencas(u.nome).length);
   return (
     <section className="space-y-3 pt-2">
@@ -30,9 +34,11 @@ export function PorUnidade({ unidades, diferencas, campos, salvar }: {
         </div>
         <Button size="sm" disabled={!livres.length} onClick={() => setAlvo("")}><Plus /> Ajustar uma unidade</Button>
       </div>
-      {proprias.length > 0 && (
+      {proprias.length > MUITAS && <BuscaUnidade valor={busca} aoMudar={setBusca} />}
+      {proprias.length > 0 && !achadas.length && <p className="text-sm text-muted-foreground">Nenhuma unidade com essa busca.</p>}
+      <AosPoucos itens={achadas} chave={busca} por={50}>{(parte) => parte.length > 0 && (
         <div className="grid gap-3 lg:grid-cols-2">
-          {proprias.map((u) => (
+          {parte.map((u) => (
             <Card key={u.nome} size="sm">
               <CardHeader className="flex flex-row items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-2 text-sm">{u.nome}{u.ativa === 0 && <Badge variant="outline">inativa</Badge>}</CardTitle>
@@ -51,7 +57,7 @@ export function PorUnidade({ unidades, diferencas, campos, salvar }: {
             </Card>
           ))}
         </div>
-      )}
+      )}</AosPoucos>
       {livres.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-xs text-muted-foreground">Seguem o padrão:</span>

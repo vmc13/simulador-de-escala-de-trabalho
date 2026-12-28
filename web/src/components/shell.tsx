@@ -20,7 +20,7 @@ import { toast } from "sonner";
 
 type Selecao = { unidade: string; ano: number; mes: number };
 type Status = { movimento_ate: string | null; cadastro: { atualizado_em: string | null; colaboradores: number }; pendencias: number; exemplo: boolean; aparencia: Aparencia };
-type Ctx = Selecao & { usuario: Usuario | null; unidades: Unidade[]; todasUnidades: Unidade[]; status: Status | null; aparencia: Aparencia; pagina: Item | undefined; definir: (s: Partial<Selecao>) => void; recarregar: () => void };
+type Ctx = Selecao & { usuario: Usuario | null; unidades: Unidade[]; todasUnidades: Unidade[]; prontas: boolean; status: Status | null; aparencia: Aparencia; pagina: Item | undefined; definir: (s: Partial<Selecao>) => void; recarregar: () => void };
 
 const Contexto = createContext<Ctx | null>(null);
 export const useSelecao = () => useContext(Contexto)!;
@@ -101,7 +101,7 @@ function Painel({ caminho, children }: { caminho: string; children: React.ReactN
   const ef: Selecao = { ...sel, ano: Math.floor(atual / 12), mes: (atual % 12) + 1 };
 
   return (
-    <Contexto.Provider value={{ ...ef, usuario, unidades, todasUnidades: todasUnidades ?? [], status, aparencia, pagina: atualItem, definir, recarregar: () => setVersao((v) => v + 1) }}>
+    <Contexto.Provider value={{ ...ef, usuario, unidades, todasUnidades: todasUnidades ?? [], prontas: !!todasUnidades, status, aparencia, pagina: atualItem, definir, recarregar: () => setVersao((v) => v + 1) }}>
       <title>{[atualItem?.rotulo, aparencia.empresa || NOME].filter(Boolean).join(" · ")}</title>
       <div className="flex min-h-screen bg-muted/30">
         <aside className={cn("sticky top-0 hidden h-screen shrink-0 flex-col border-r bg-sidebar pt-4 pb-3 text-sidebar-foreground transition-[width] md:flex print:!hidden",

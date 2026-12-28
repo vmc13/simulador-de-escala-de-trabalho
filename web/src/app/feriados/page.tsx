@@ -6,7 +6,7 @@ import { cn } from "cn";
 import { Carregando, Falha } from "@/components/blocos";
 import { MarcarUnidades } from "@/components/marcar-unidades";
 import { Segmentado } from "@/components/segmentado";
-import { resumoNomes } from "@/lib/unidades";
+import { MUITAS, resumoNomes } from "@/lib/unidades";
 import { useSelecao } from "@/components/shell";
 import { Topo } from "@/components/topo";
 import { Button } from "@/components/ui/button";
@@ -75,11 +75,13 @@ export default function PaginaFeriados() {
                     {nomes.length > 0 && <Popover>
                       <PopoverTrigger render={<Button size="sm" variant="outline" className={cn("w-32 justify-between", fechadas.length > 0 && "border-red-200 bg-red-50 text-red-800")}>
                         {!fechadas.length ? "Abre" : fechadas.length === nomes.length ? "Fecha" : plural(fechadas.length, "fecha", "fecham")}<ChevronDown /></Button>} />
-                      <PopoverContent align="end" className="max-h-80 w-60 gap-0.5 overflow-y-auto text-sm">
+                      <PopoverContent align="end" data-muitas={nomes.length > MUITAS} className="max-h-96 w-60 gap-0.5 data-[muitas=true]:w-80 overflow-y-auto text-sm">
                         <p className="pb-1 text-xs text-muted-foreground">Quem fecha neste dia</p>
-                        {nomes.length > 1 && <label className="flex items-center gap-2 border-b px-1 py-1.5 font-medium"><Checkbox disabled={ocupado} checked={fechadas.length === nomes.length} indeterminate={fechadas.length > 0 && fechadas.length < nomes.length}
+                        {nomes.length > 1 && nomes.length <= MUITAS && <label className="flex items-center gap-2 border-b px-1 py-1.5 font-medium"><Checkbox disabled={ocupado} checked={fechadas.length === nomes.length} indeterminate={fechadas.length > 0 && fechadas.length < nomes.length}
                           onCheckedChange={() => fechar(d, fechadas.length === nomes.length ? [] : todasUnidades.map((u) => u.nome))} />Todas</label>}
-                        {nomes.map((n) => <label key={n} className="flex items-center gap-2 px-1 py-1.5"><Checkbox disabled={ocupado} checked={fechadas.includes(n)} onCheckedChange={(on) => fechar(d, on ? [...d.unidades, n] : d.unidades.filter((x) => x !== n))} />{n}</label>)}
+                        {nomes.length > MUITAS
+                          ? <fieldset disabled={ocupado} className="pt-1.5"><MarcarUnidades nomes={nomes} valor={fechadas} aoMudar={(v) => fechar(d, [...d.unidades.filter((x) => !nomes.includes(x)), ...v])} /></fieldset>
+                          : nomes.map((n) => <label key={n} className="flex items-center gap-2 px-1 py-1.5"><Checkbox disabled={ocupado} checked={fechadas.includes(n)} onCheckedChange={(on) => fechar(d, on ? [...d.unidades, n] : d.unidades.filter((x) => x !== n))} />{n}</label>)}
                       </PopoverContent>
                     </Popover>}
                   </li>

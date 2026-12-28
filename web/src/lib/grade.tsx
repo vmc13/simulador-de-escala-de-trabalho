@@ -11,18 +11,19 @@ export const ESTADO: Record<string, { rotulo: React.ReactNode; nome: string; tit
   L: { rotulo: "—", nome: "Sem expediente", titulo: "Sem expediente", classe: "bg-red-100 text-red-400" },
 };
 export const EDITAVEIS = ["T", "F", "C"] as const;
-export type Destaque = { pessoa: string; data: string | null } | null;
+/** `id`: da pessoa. Nunca o nome, que pode se repetir. */
+export type Destaque = { id: string; data: string | null } | null;
 
 export function setoresDe(esc: Escala) {
   return [...new Set(esc.pessoas.map((p) => p.setor))].sort((a, b) => (a ?? "").localeCompare(b ?? ""));
 }
 
-/** Mensagens por "pessoa|data" (sem data = vale para o mês). */
+/** Mensagens por "id|data" (sem data = vale para o mês). */
 export function problemasPorCelula(esc: Escala) {
   const m = new Map<string, string[]>();
   for (const p of esc.problemas) {
-    if (!p.pessoa) continue;
-    const k = `${p.pessoa}|${p.data ?? ""}`;
+    if (!p.id) continue;
+    const k = `${p.id}|${p.data ?? ""}`;
     m.set(k, [...(m.get(k) ?? []), p.mensagem]);
   }
   return m;

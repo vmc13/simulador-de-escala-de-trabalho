@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { cn } from "cn";
+import { AosPoucos } from "@/components/aos-poucos";
 import { BuscaUnidade } from "@/components/seletor-unidade";
 import { useSelecao } from "@/components/shell";
 import { Badge } from "@/components/ui/badge";
@@ -13,8 +14,9 @@ export function MarcarUnidades({ nomes, valor, aoMudar, nota }: { nomes: string[
   const { todasUnidades } = useSelecao();
   const [busca, setBusca] = useState("");
   const muitas = nomes.length > MUITAS;
-  const visiveis = nomes.filter((n) => achaUnidade(todasUnidades.find((u) => u.nome === n) ?? { nome: n }, busca));
-  const faltam = visiveis.filter((n) => !valor.includes(n));
+  const porNome = new Map(todasUnidades.map((u) => [u.nome, u])), marcadas = new Set(valor);
+  const visiveis = nomes.filter((n) => achaUnidade(porNome.get(n) ?? { nome: n }, busca));
+  const faltam = visiveis.filter((n) => !marcadas.has(n));
   return (
     <div className="space-y-2">
       {muitas && <>
@@ -26,15 +28,15 @@ export function MarcarUnidades({ nomes, valor, aoMudar, nota }: { nomes: string[
         </div>
       </>}
       <div className={cn("flex flex-wrap gap-1.5", muitas && "max-h-48 overflow-y-auto rounded-lg border p-2")}>
-        {visiveis.map((n) => {
-          const on = valor.includes(n), obs = nota?.(n);
+        <AosPoucos itens={visiveis} chave={busca}>{(parte) => parte.map((n) => {
+          const on = marcadas.has(n), obs = nota?.(n);
           return (
             <button key={n} type="button" aria-pressed={on} onClick={() => aoMudar(on ? valor.filter((x) => x !== n) : [...valor, n])}
               className={cn("rounded-full border px-3 py-1 text-sm", on ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted")}>
               {n}{obs && !on && <span className="text-xs text-muted-foreground"> · {obs}</span>}
             </button>
           );
-        })}
+        })}</AosPoucos>
         {!visiveis.length && <span className="text-sm text-muted-foreground">Nenhuma unidade com essa busca.</span>}
       </div>
     </div>

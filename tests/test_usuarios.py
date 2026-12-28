@@ -129,7 +129,7 @@ def test_ativar_e_desativar_unidade(cliente):
 def test_expediente_por_unidade(cliente, monkeypatch):
     cal = api.previsao.calendario()
     cal.loc[cal.data == "2027-03-26", "loja_fecha"] = 1  # Sexta-feira Santa sem expediente no calendário
-    monkeypatch.setattr(api, "base", lambda unidade=None: (None, cal))
+    monkeypatch.setattr(api, "calendario", lambda unidade=None: (cal, dict(zip(cal.data.dt.date, cal.loja_fecha))))
     criar(cliente, "dp@empresa.com.br", "dp")
     entrar(cliente, "dp@empresa.com.br")
     por = lambda uni, d: d in api.fechamentos({"nome": uni, "tipo": "loja"}, [d])
